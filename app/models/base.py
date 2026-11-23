@@ -47,7 +47,24 @@ class TimestampMixin:
     """
     created_at / updated_at, filled by PostgreSQL itself.
     DateTime(timezone=True) = TIMESTAMPTZ: stored in UTC, never ambiguous.
+
+    PHASE 3 BUG -> eager_defaults=True
+    ----------------------------------
+    updated_at is computed by PostgreSQL during the UPDATE (onupdate=now()),
+    so after the commit Python doesn't know its new value: SQLAlchemy marks it
+    "expired". Reading `event.updated_at` then needs a SELECT, which async
+    code can't run implicitly -> MissingGreenlet (500 on publish, found by
+    tests/test_organizer_events.py).
+
+    eager_defaults=True asks SQLAlchemy to fetch server-generated values IN
+    THE SAME STATEMENT, so no extra round trip and nothing left expired:
+        UPDATE events SET ..., updated_at=now() WHERE id = ... RETURNING updated_at
+    (INSERTs already did this for created_at in Phase 2.) The alternative,
+    `await db.refresh(event)` after every commit, costs a query and is easy
+    to forget.
     """
+
+    __mapper_args__ = {"eager_defaults": True}
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

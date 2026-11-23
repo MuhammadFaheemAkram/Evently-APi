@@ -13,7 +13,8 @@ This is the third backend in the learning path:
 | --- | --- | --- |
 | 1 | Async foundation, events and organizers (read-only), the sync-vs-async lab | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
 | 2 | Users, roles (attendee / organizer / admin), async auth, password hashing off the loop | ✅ Done ([summary](docs/PHASE_2_SUMMARY.md)) |
-| 3–8 | Organizer tools, discovery, RSVP/tickets, notifications, real-time, Android | [Roadmap](docs/ROADMAP.md) |
+| 3 | Organizer event management: drafts, publish checklist, cancel, ticket types, agenda | ✅ Done ([summary](docs/PHASE_3_SUMMARY.md)) |
+| 4–8 | Discovery, RSVP/tickets, notifications, real-time, Android | [Roadmap](docs/ROADMAP.md) |
 
 Start reading with [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md): sync vs async in detail, with the lab's measured numbers.
 
@@ -39,13 +40,13 @@ evently-api/
 │   ├── schemas/                ← JSON shapes (camelCase)
 │   ├── repositories/           ← async queries (joinedload / selectinload)
 │   ├── services/               ← async business logic + response building
-│   └── api/routes/             ← auth, events, organizers, organizer (me), admin, health, lab
+│   └── api/routes/             ← auth, events, organizers, organizer (me + my events), admin, health, lab
 ├── alembic/                    ← migrations (async env.py)
 ├── scripts/
 │   ├── seed_demo_data.py       ← the Android app's demo events + demo logins
 │   ├── create_admin.py         ← the ONLY way to create an admin
 │   └── lab_load_test.py        ← the sync-vs-async measurements
-├── tests/                      ← async tests (53)
+├── tests/                      ← async tests (71)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 

@@ -7,7 +7,7 @@ The logged-in ORGANIZER's own tools (under /api/v1). 403 for other roles.
 Singular "/organizer" = "me, as an organizer" (like /auth/me), next to the
 public, plural "/organizers/{id}". No id in the URL: the profile comes from
 the token, so nobody can edit someone else's profile by changing a number.
-Phase 3 adds /organizer/events here.
+Phase 3: the organizer's events are in organizer_events.py (/organizer/events).
 """
 
 from fastapi import APIRouter

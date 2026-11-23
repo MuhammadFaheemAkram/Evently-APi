@@ -43,9 +43,13 @@ class AppError(Exception):
     # Extra HTTP response headers.
     headers: dict[str, str] | None = None
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, errors: list[dict] | None = None):
         super().__init__(message)
         self.message = message
+        # Phase 3: an optional list of every problem found, in the same
+        # {"field", "location", "message"} shape as validation errors, e.g.
+        # "can't publish: no ticket types, no city, starts in the past".
+        self.errors = errors
 
 
 class UnauthorizedError(AppError):
@@ -152,7 +156,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(AppError)
     async def handle_app_error(request: Request, error: AppError) -> JSONResponse:
-        return error_response(error.status_code, error.code, error.message, headers=error.headers)
+        return error_response(error.status_code, error.code, error.message, headers=error.headers, errors=error.errors)
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(request: Request, error: RequestValidationError) -> JSONResponse:

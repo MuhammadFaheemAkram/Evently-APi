@@ -37,7 +37,7 @@ from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models import Organizer, User, UserRole
 from app.repositories import OrganizerRepository, UserRepository
-from app.services import AdminService, AuthService, EventService, OrganizerProfileService
+from app.services import AdminService, AuthService, EventService, OrganizerEventService, OrganizerProfileService
 
 # "An AsyncSession, created by get_db()".
 DbSession = Annotated[AsyncSession, Depends(get_db)]
@@ -132,7 +132,12 @@ async def get_organizer_profile_service(db: DbSession, organizer: CurrentOrganiz
     return OrganizerProfileService(db, organizer)
 
 
+async def get_organizer_event_service(db: DbSession, organizer: CurrentOrganizer) -> OrganizerEventService:
+    return OrganizerEventService(db, organizer)
+
+
 EventServiceDep = Annotated[EventService, Depends(get_event_service)]
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 AdminServiceDep = Annotated[AdminService, Depends(get_admin_service)]
 OrganizerProfileServiceDep = Annotated[OrganizerProfileService, Depends(get_organizer_profile_service)]
+OrganizerEventServiceDep = Annotated[OrganizerEventService, Depends(get_organizer_event_service)]

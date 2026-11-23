@@ -20,8 +20,32 @@ from app.schemas.event import (
     TicketTypeResponse,
 )
 from app.schemas.health import HealthResponse
+from app.schemas.organizer_event import (
+    EventCancel,
+    EventCreate,
+    EventUpdate,
+    OrganizerEventResponse,
+    OrganizerEventSummary,
+    OrganizerSessionResponse,
+    OrganizerTicketTypeResponse,
+    SessionCreate,
+    SessionUpdate,
+    TicketTypeCreate,
+    TicketTypeUpdate,
+)
 
 __all__ = [
+    "EventCancel",
+    "EventCreate",
+    "EventUpdate",
+    "OrganizerEventResponse",
+    "OrganizerEventSummary",
+    "OrganizerSessionResponse",
+    "OrganizerTicketTypeResponse",
+    "SessionCreate",
+    "SessionUpdate",
+    "TicketTypeCreate",
+    "TicketTypeUpdate",
     "AdminUserUpdate",
     "OrganizerCreate",
     "OrganizerProfileResponse",

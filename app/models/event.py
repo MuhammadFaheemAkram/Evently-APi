@@ -25,6 +25,13 @@ That's more typing, but every query is visible in the repository: no hidden
 SELECTs, no N+1 surprises. (Android: like Room, which never lazy-loads
 relations either; you write a @Relation or a JOIN.)
 
+THE STATE MACHINE (Phase 3, app/services/organizer_event_service.py)
+
+    DRAFT ──publish──> PUBLISHED ──cancel──> CANCELLED
+      │
+      └──delete──> (gone)       only drafts can be deleted: once people may
+                                hold tickets, an event is cancelled, never erased
+
 DELETE RULES
   organizer_id   (default NO ACTION)  an organizer can't be deleted while it has events
   ticket_types / schedule_sessions → ON DELETE CASCADE (they're part of the event)
@@ -51,6 +58,10 @@ class Event(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __table_args__ = (
         CheckConstraint("ends_at > starts_at", name="ends_after_start"),
+        # PHASE 3: the state machine's facts, guarded by the database too.
+        # Whatever code changes `status`, it can't forget the matching timestamp.
+        CheckConstraint("status <> 'PUBLISHED' OR published_at IS NOT NULL", name="published_has_published_at"),
+        CheckConstraint("status <> 'CANCELLED' OR cancelled_at IS NOT NULL", name="cancelled_has_cancelled_at"),
         # The public list asks "PUBLISHED events, ordered by start time" on
         # every request. A PARTIAL index (only published rows) is smaller and
         # exactly matches that question. Drafts never touch it.
@@ -86,6 +97,10 @@ class Event(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     banner_url: Mapped[str | None] = mapped_column(String(500))
     is_featured: Mapped[bool] = mapped_column(Boolean, default=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Phase 3: set by POST /organizer/events/{id}/cancel. The reason is shown
+    # to ticket holders (Phase 6 sends it in the "event cancelled" notification).
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancellation_reason: Mapped[str | None] = mapped_column(String(500))
 
     organizer: Mapped["Organizer"] = relationship(back_populates="events", lazy="raise")
     ticket_types: Mapped[list["TicketType"]] = relationship(

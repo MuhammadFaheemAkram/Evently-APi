@@ -336,3 +336,82 @@ Each request gets its own session and connection (as in production), so the `FOR
 ## Shell Gotchas (Phase 2)
 
 - **zsh doesn't split variables into words.** `c="upgrade head"; alembic $c` passes ONE argument ("upgrade head") in zsh; bash would pass two. Use separate commands, an array (`args=(upgrade head); alembic $args`), or `${=c}`.
+
+---
+
+## State Machines and Action Endpoints (Phase 3)
+
+```text
+DRAFT ──publish──> PUBLISHED ──cancel──> CANCELLED
+  └──delete──> (gone)
+```
+
+- **One source of truth:** a table of which states each action may start from (`ALLOWED_FROM` in `organizer_event_service.py`). Every action checks it first: wrong state → 409.
+- **Actions get their own endpoints** (`POST /organizer/events/{id}/publish`), not `PATCH {"status": "PUBLISHED"}`. A transition does more than set a field: a checklist, a timestamp, later notifications. A generic status PATCH could also jump DRAFT → CANCELLED.
+- **The database guards the facts:** `CHECK (status <> 'PUBLISHED' OR published_at IS NOT NULL)`. It caught our own test fixture on day one.
+- **Kotlin comparison:** a `sealed interface` state plus a reducer that refuses impossible transitions. Here the refusal is a 409 the client must handle.
+
+## Two Layers of Validation (Phase 3)
+
+| Layer | Checks | Error |
+| --- | --- | --- |
+| Pydantic schema | One request's shape: types, lengths, `endsAt > startsAt` when **both** are in the body | 422 `VALIDATION_ERROR` |
+| Service | Anything needing the stored data: the merged PATCH result, the current state, children (sessions inside the event), sold counts | 409 `CONFLICT` / 422 `BUSINESS_RULE` |
+
+- **PATCH trap:** `{"endsAt": "..."}` alone passes the schema. Only the merged event shows it's now before `startsAt`.
+- **Checklists:** return every problem at once (`errors: [...]`), so the user fixes everything in one go.
+
+## Check-Then-Act Races and Row Locks (Phase 3)
+
+Publish checks "is it a DRAFT?", and so does delete. Without a lock, both can pass the check at the same moment, and a published event gets deleted.
+
+```python
+select(Event).where(...).with_for_update(of=Event).execution_options(populate_existing=True)
+```
+
+- `FOR UPDATE`: the second request's SELECT **waits** until the first commits, then reads the new state.
+- `of=Event`: lock only the event row. PostgreSQL refuses `FOR UPDATE` on the nullable side of an outer join.
+- `populate_existing`: replace any copy already in the session with the freshly locked row.
+- **Alternatives:**
+  - an atomic conditional UPDATE (`UPDATE ... WHERE status = 'DRAFT'`, then check the row count; Phase 5 uses this for seats);
+  - optimistic locking (a version column, 409 on mismatch).
+
+## Testing Races: Make Sure the Test Can Fail (Phase 3)
+
+`asyncio.gather` on two in-process requests does **not** guarantee they overlap. The first usually finishes before the second reads anything.
+
+- Experiment: we removed the lock, and both race tests (publish vs delete, Phase 2's double refresh) still passed every run.
+- Fix: widen the window inside the test, with a `monkeypatch` that pauses 0.2 s right after the locked read:
+
+```python
+async def slow_get_owned(self, organizer_id, event_id, lock=False):
+    event = await original_get_owned(self, organizer_id, event_id, lock=lock)
+    if lock:
+        await asyncio.sleep(0.2)      # the other request runs meanwhile
+    return event
+```
+
+Now: with the lock, pass; without it, fail every time (`(200, 204)` and `[200, 200]`).
+
+**Rule: a concurrency test isn't done until you've watched it fail with the protection removed.**
+
+## N+1 Queries (Phase 3)
+
+- **The pattern:** listing N events, then loading each one's ticket types and sessions separately = 1 + 2N queries.
+- `selectinload` = 3 queries whatever N is: one `WHERE event_id IN (...)` per relationship.
+- **In sync code** lazy loading hides N+1 (it works, just slowly). **In async code** with `lazy="raise"` it's an error instead.
+- **Prove it with a test:** count statements with an event listener on `engine.sync_engine` (`before_cursor_execute`) for N=1 and N=6. Here: exactly 5 both times.
+
+## Async SQLAlchemy Gotchas Met in Phase 3
+
+| Gotcha | What happened | Fix |
+| --- | --- | --- |
+| Server-set value after UPDATE | `updated_at` (`onupdate=now()`) was expired after commit; reading it → `MissingGreenlet`, 500 | `__mapper_args__ = {"eager_defaults": True}`: `UPDATE ... RETURNING updated_at` |
+| `session.delete()` is a coroutine | `add()` is plain, but `delete()` may load children for cascades | `await db.delete(obj)`; forgetting `await` silently deletes nothing |
+| Collections on a new object | After flush, an untouched relationship counts as "not loaded" and `lazy="raise"` refuses it | Create with `ticket_types=[]`, `sessions=[]` |
+| Child removal | `event.ticket_types.remove(tt)` + `cascade="all, delete-orphan"` | SQLAlchemy sends the DELETE at commit |
+
+## Alembic Doesn't Detect CHECK Constraints (Phase 3)
+
+- **What happened:** autogenerate saw the two new columns but not the two new `CheckConstraint`s, and `alembic check` reported "no changes".
+- **Rule:** after adding a CHECK in a model, write `op.create_check_constraint(op.f("ck_..."), ...)` by hand. `op.f()` stops the naming convention from adding the prefix twice.

@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 
 from app.core.security import hash_refresh_token
 from app.models import RefreshToken
+from app.repositories import RefreshTokenRepository
 from tests.conftest import TestSessionLocal, bearer, create_user, login
 
 REFRESH = "/api/v1/auth/refresh"
@@ -58,17 +59,30 @@ async def test_reuse_revokes_the_whole_login(client):
     assert after.status_code == 401
 
 
-async def test_two_refreshes_at_the_same_moment(client):
+async def test_two_refreshes_at_the_same_moment(client, monkeypatch):
     """
     The race the Android app's synchronized Authenticator avoids. Both
     requests carry the SAME token at the same instant:
       - the first locks the row (FOR UPDATE), rotates, commits -> 200
       - the second waited on the lock, then sees the token already used -> REUSE -> 401
     and reuse revokes the family, so even the winner's new token is dead.
-    Without the lock, both could have read "not used yet" and both got 200.
+
+    FORCING THE RACE (added in Phase 3): without help, the two requests
+    barely overlap in-process, and this test PASSED 5/5 WITH THE LOCK REMOVED,
+    so it proved nothing. A 0.2 s pause after reading the token row (a slow
+    request) makes both read it before either commits. Now, without the lock,
+    both get 200 and the test fails; with the lock, the second read waits.
     """
+    original = RefreshTokenRepository.get_by_hash_for_update
+
+    async def slow_get(self, token_hash):
+        token = await original(self, token_hash)
+        await asyncio.sleep(0.2)
+        return token
+
     await create_user("ali@example.com")
     tokens = await login(client, "ali@example.com")
+    monkeypatch.setattr(RefreshTokenRepository, "get_by_hash_for_update", slow_get)
 
     responses = await asyncio.gather(
         refresh(client, tokens["refresh_token"]),

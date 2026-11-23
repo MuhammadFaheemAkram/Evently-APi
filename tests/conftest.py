@@ -237,6 +237,13 @@ def make_event(db: AsyncSession, make_organizer):
             "is_featured": False,
         }
         values.update(overrides)
+        # Phase 3: the database requires the timestamp that matches the status
+        # (CHECK published_has_published_at / cancelled_has_cancelled_at).
+        now = datetime.now(UTC)
+        if values["status"] in (EventStatus.PUBLISHED, EventStatus.CANCELLED):
+            values.setdefault("published_at", now)
+        if values["status"] == EventStatus.CANCELLED:
+            values.setdefault("cancelled_at", now)
         event = Event(organizer_id=organizer.id, **values)
 
         if tickets is None:

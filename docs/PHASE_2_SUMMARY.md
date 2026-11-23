@@ -48,7 +48,7 @@ The async lesson of the phase is **CPU work**. Password hashing is slow on purpo
 **Lab:** `/lab/hash-blocking` (Argon2 on the loop) and `/lab/hash-to-thread` (the real `hash_password`).
 
 **Tests:** 53 (26 new). They include two things SpendWise's `TestClient` couldn't test:
-- two refreshes at **the same moment**;
+- two refreshes at **the same moment** (Phase 3 found that this test didn't actually prove the lock, and fixed it: see PHASE_3_SUMMARY.md);
 - two registrations of one email at the same moment.
 
 ## The Measurements

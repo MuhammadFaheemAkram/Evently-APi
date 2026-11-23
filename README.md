@@ -1,0 +1,107 @@
+# Evently API
+
+Backend for the **Evently** Android app (`~/AndroidStudioProjects/Evently`): events, organizers, RSVPs and tickets, schedules, saved events and reminders.
+
+This is the third backend in the learning path:
+- **Movie Explorer:** first FastAPI app.
+- **SpendWise:** sync FastAPI.
+- **Evently:** the **async** one: `async def`, SQLAlchemy `AsyncSession` + asyncpg, concurrent outside calls, and seat booking under heavy concurrency.
+
+## Status
+
+| Phase | | |
+| --- | --- | --- |
+| 1 | Async foundation, events and organizers (read-only), the sync-vs-async lab | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
+| 2–8 | Auth and roles, organizer tools, discovery, RSVP/tickets, notifications, real-time, Android | [Roadmap](docs/ROADMAP.md) |
+
+Start reading with [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md): sync vs async in detail, with the lab's measured numbers.
+
+## Tech Stack
+
+| Part | Tool | SpendWise used | Android comparison |
+| --- | --- | --- | --- |
+| Web framework | FastAPI, `async def` endpoints | FastAPI, `def` endpoints | Retrofit interface, but on the server side |
+| Server | Uvicorn (one event loop per process) | Uvicorn (40-thread pool) | |
+| ORM | SQLAlchemy 2 **`AsyncSession`** | SQLAlchemy 2 `Session` | Room with `suspend` DAOs |
+| Driver | **asyncpg** | psycopg 3 | |
+| Migrations | Alembic, **async template** | Alembic | Room `Migration` objects |
+| Tests | pytest + **pytest-asyncio** + `httpx.AsyncClient` | pytest + `TestClient` | JUnit + `runTest { }` |
+
+## Project Structure
+
+```text
+evently-api/
+├── app/
+│   ├── main.py                 ← app, lifespan, routers (lab only when LAB_ENABLED)
+│   ├── core/                   ← config, ASYNC database, errors (+503), logging, middleware
+│   ├── models/                 ← organizers, events, ticket_types, schedule_sessions (lazy="raise")
+│   ├── schemas/                ← JSON shapes (camelCase)
+│   ├── repositories/           ← async queries (joinedload / selectinload)
+│   ├── services/               ← async business logic + response building
+│   └── api/routes/             ← events, organizers, health, lab
+├── alembic/                    ← migrations (async env.py)
+├── scripts/
+│   ├── seed_demo_data.py       ← the Android app's demo events
+│   └── lab_load_test.py        ← the sync-vs-async measurements
+├── tests/                      ← async tests (27)
+└── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
+```
+
+## Setup
+
+Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgres.app first (`open -a Postgres`).
+
+1. Create the database user and databases in `psql -h localhost -d postgres`:
+
+   ```sql
+   CREATE ROLE evently_api_user WITH LOGIN PASSWORD 'choose-a-password';
+   CREATE DATABASE evently_db OWNER evently_api_user;
+   CREATE DATABASE evently_test_db OWNER evently_api_user;
+   ```
+
+2. Create `.env` from the example and put the password in both URLs:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+3. Install and migrate:
+
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements-dev.txt
+   alembic upgrade head
+   python -m scripts.seed_demo_data
+   ```
+
+4. Run:
+
+   ```bash
+   fastapi dev app/main.py --port 8002
+   ```
+
+   Open http://127.0.0.1:8002/docs. Try `GET /api/v1/events`.
+
+## Common Commands
+
+| Task | Command |
+| --- | --- |
+| Run the API | `fastapi dev app/main.py --port 8002` |
+| Run the tests | `pytest` |
+| Re-seed the demo data | `python -m scripts.seed_demo_data --reset` |
+| The sync-vs-async lab | `uvicorn app.main:app --port 8002`, then `python -m scripts.lab_load_test` |
+| New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types) |
+| Apply migrations | `alembic upgrade head` |
+| Models and DB in sync? | `alembic check` |
+
+## Reading Order for Phase 1
+
+1. `docs/LEARNING_NOTES.md`, sections 1–11: the theory and the measured numbers
+2. `app/api/routes/lab.py`: the same wait written five ways
+3. `app/core/database.py`: the async engine and session, and why the pool is now the limit
+4. `app/models/event.py`: why every relationship is `lazy="raise"`
+5. `app/repositories/event_repository.py`: where `await` goes, `joinedload` vs `selectinload`
+6. `app/services/event_service.py`: which functions are async and which aren't
+7. `alembic/env.py`: `run_sync`
+8. `tests/conftest.py` and `tests/test_lab.py`: async tests and concurrency inside a test

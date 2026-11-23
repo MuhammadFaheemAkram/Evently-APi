@@ -1,0 +1,272 @@
+# Learning Notes
+
+Concepts collected across all phases, like SpendWise's notes. Each section says which phase introduced it.
+The big sync-vs-async explainer was written before Phase 1. Its section 11 now has the numbers Phase 1 **measured**.
+
+---
+
+## Sync vs Async: The Big Picture (Before Phase 1)
+
+### 1. The real problem: waiting
+
+A typical API request does very little computing. Most of its time is spent **waiting**:
+
+```text
+POST /events/{id}/rsvp                       time
+  parse JSON, check token              CPU   ~0.2 ms
+  SELECT + UPDATE in PostgreSQL        wait  ~3 ms      (network + disk on the DB server)
+  call the push-notification service   wait  ~300 ms    (someone else's server)
+  build the response                   CPU   ~0.1 ms
+                                             --------
+                                             ~300 ms, of which ~0.3 ms is real work
+```
+
+The CPU is idle for 99.9% of that request. Sync and async are two answers to one question:
+**what does the server do while a request waits?**
+
+- **Sync:** the request keeps a whole **thread**, which just sits there blocked.
+- **Async:** the request **steps aside** (`await`), and the same thread serves other requests until the answer arrives.
+
+Restaurant analogy:
+- A sync waiter takes your order, then stands at the kitchen door until your food is ready. To serve 40 tables at once you need 40 waiters.
+- An async waiter takes your order, hands it to the kitchen, serves other tables, and comes back when the kitchen rings the bell. One waiter, many tables.
+
+Android analogy, the most useful one for you:
+- **Sync** is like calling a blocking network function on a background thread from a thread pool. It works, but each call holds a thread.
+- **Async** is like coroutines on **one** thread (picture everything on `Dispatchers.Main`). `suspend` points let other work run while you wait. The same rule applies: **block that one thread and everything freezes.** On Android that is an ANR. On an async server, every user's request stops.
+
+### 2. How Evently would look in the sync way (SpendWise style)
+
+```python
+# SYNC: one request = one thread, from the first line to the last.
+import requests                     # blocking HTTP library
+from sqlalchemy.orm import Session  # blocking database session
+
+
+@router.post("/events/{event_id}/rsvp")
+def rsvp(event_id: UUID, db: Session = Depends(get_db)):     # plain "def"
+    ticket = book_seat(db, event_id)                          # thread waits ~3 ms for PostgreSQL
+    requests.post(PUSH_URL, json={...}, timeout=5)            # thread waits ~300 ms
+    requests.post(EMAIL_URL, json={...}, timeout=5)           # waits ANOTHER ~300 ms (one after the other)
+    return ticket                                             # ~600 ms, thread busy the whole time
+```
+
+How a sync FastAPI server serves many users (exactly what SpendWise does):
+
+```text
+            ┌── thread 1 ── request A (waiting for push service) ──────────┐
+uvicorn ────┼── thread 2 ── request B (waiting for PostgreSQL) ──┐          │
+(1 process) ├── ...                                               │          │
+            └── thread 40 ── request Z                            │          │
+            request #41 → waits in a queue until a thread is free
+```
+
+- FastAPI runs every `def` endpoint (and every `def` dependency) in a **thread pool of 40 threads**.
+- 40 requests can wait at the same time, in parallel. Sync is **not** "one user at a time" (the common misconception from SpendWise's notes).
+- To serve more, you add threads, or processes (`uvicorn --workers 4` = 4 × 40 threads, each process with its own connection pool).
+- Python threads don't run Python code in parallel (the **GIL**, in the standard CPython build). That's fine here: a thread waiting for I/O releases the GIL, so threads are good at waiting and bad at computing.
+
+How you'd send the push and the email **at the same time** in sync code: more threads by hand.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+with ThreadPoolExecutor(max_workers=2) as pool:     # 2 MORE threads for this one request
+    push = pool.submit(requests.post, PUSH_URL, json={...}, timeout=5)
+    email = pool.submit(requests.post, EMAIL_URL, json={...}, timeout=5)
+    push.result()
+    email.result()                                   # ~300 ms instead of ~600 ms
+```
+
+This works, but every waiting call costs a whole OS thread. Cancelling and timeouts are awkward, and the thread count multiplies quickly.
+
+### 3. Disadvantages of sync (where it hurts)
+
+| Problem | What happens in Evently, sync style |
+| --- | --- |
+| **The thread count limits throughput, even when the CPU is idle** | Each RSVP holds a thread for ~600 ms. 40 threads ÷ 0.6 s ≈ **66 RSVPs per second per process**, while the CPU does almost nothing. Rough arithmetic, measured in Phase 1. |
+| **A slow outside service takes the whole server down** (cascading failure) | The push service hangs and every call waits its 5 s timeout. Within seconds all 40 threads are stuck in `requests.post`. Now even `GET /events` and `/health`, which never call the push service, queue behind them. |
+| **Long-lived connections need one thread each** | Live "seats left" (Phase 7) keeps a connection open per phone. 1,000 phones watching = 1,000 threads, or with 40 threads the 41st phone never gets in. |
+| **Fan-out is clumsy** | "Event cancelled" must notify 2,000 ticket holders. One by one at 300 ms = 10 minutes. With threads it's a hand-made thread pool, plus rate limits and retries. |
+| **Pool sizing is tied to threads** | SpendWise's deadlock: the pool had 15 connections, the server had 40 threads, and nothing could be freed (`pool_size + max_overflow >= threads`). |
+| **Memory and switching cost** | Each thread has its own stack, and the OS switches between them. Fine for 40, costly for thousands. |
+
+### 4. Advantages of sync (to be fair)
+
+- Simpler: normal functions, readable stack traces, easy debugging.
+- **Every library works**, because most Python libraries are blocking (`requests`, `psycopg` sync, most SDKs).
+- SQLAlchemy lazy loading just works.
+- One blocking mistake slows **one** thread, not the whole server.
+- For a CRUD API whose only waiting is a fast local database, the difference is small. **SpendWise was right to be sync.**
+
+### 5. How async works
+
+```python
+# ASYNC: the request steps aside at every "await".
+import asyncio
+import httpx                                           # async HTTP library
+from sqlalchemy.ext.asyncio import AsyncSession        # async database session
+
+
+@router.post("/events/{event_id}/rsvp")
+async def rsvp(event_id: UUID, db: AsyncSession = Depends(get_db)):   # "async def"
+    ticket = await book_seat(db, event_id)             # suspends; the loop serves others meanwhile
+
+    # Two calls at the SAME time, no extra threads.
+    async with asyncio.TaskGroup() as group:           # structured concurrency (Python 3.11+)
+        group.create_task(http.post(PUSH_URL, json={...}))
+        group.create_task(http.post(EMAIL_URL, json={...}))
+    # Leaving the "async with" waits for both. If one fails, the other is cancelled.
+
+    return ticket                                      # ~300 ms; and while it waited, this
+                                                       # one thread served hundreds of other requests
+```
+
+(In the real Evently the notifications go through an **outbox** and a worker (Phase 6), not inside the request. Here they only illustrate waiting.)
+
+The **event loop** is one thread running a simple cycle:
+
+```text
+loop forever:
+    run every task that is ready, until it reaches an "await" on something not finished yet
+    ask the OS: "which sockets got data?"          (one cheap system call for ALL connections)
+    mark the tasks waiting on those sockets as ready
+```
+
+- `async def` makes a **coroutine function**. Calling it doesn't run it; it creates a coroutine object.
+- `await` runs it, and **suspends here** if it has to wait. This is **cooperative** multitasking: a task only gives up the thread at an `await`. Nothing can interrupt it in the middle of normal code.
+- One loop uses **one CPU core**. For more cores, run several processes (`--workers`), as with sync.
+- A waiting coroutine costs a small Python object (a few KB), not a thread. So 10,000 waiting requests or open connections are fine.
+
+### 6. Python asyncio ↔ Kotlin coroutines
+
+| Python | Kotlin | Note |
+| --- | --- | --- |
+| `async def load()` | `suspend fun load()` | |
+| `await load()` | `load()` inside a coroutine | Python marks every suspension point explicitly; Kotlin doesn't |
+| the event loop (one thread) | a single-threaded dispatcher, like `Dispatchers.Main` | |
+| `asyncio.create_task(f())` | `scope.launch { f() }` | Keep a reference to the task, or it can be garbage-collected |
+| `await asyncio.gather(a(), b())` | `awaitAll(async { a() }, async { b() })` | |
+| `async with asyncio.TaskGroup() as g:` | `coroutineScope { }` | Structured concurrency: one child fails → the others are cancelled |
+| `async with asyncio.timeout(5):` | `withTimeout(5_000) { }` | |
+| `asyncio.Semaphore(10)` | `Semaphore(10)` (kotlinx.coroutines.sync) | "At most 10 at once": Phase 6 fan-out |
+| `await asyncio.to_thread(f)` | `withContext(Dispatchers.IO) { f() }` | Move blocking or CPU work off the loop |
+| `asyncio.CancelledError` | `CancellationException` | Never swallow it: re-raise after cleanup |
+| `time.sleep(1)` inside `async def` | `Thread.sleep(1000)` on the main thread | ANR on Android; **the whole server freezes** here |
+| forgetting `await` → `RuntimeWarning: coroutine '…' was never awaited`, and the code silently didn't run | impossible in Kotlin | Python's most common async bug |
+
+### 7. Disadvantages of async (the price)
+
+1. **One blocking call freezes everyone.** In an `async def`, `time.sleep(1)`, `requests.get(...)`, a sync database driver, or heavy CPU work (Argon2 password hashing, big JSON, image resizing) holds the only thread. Every other request waits. 10 requests that each `time.sleep(1)` take ~10 s in total instead of ~1 s. The Phase 1 lab shows this.
+   - **Fix:** use the async version of the library (`httpx`, `asyncpg`), or `await asyncio.to_thread(blocking_function)`.
+2. **"Function colouring".** `await` only works inside `async def`, so async spreads upward: the route, the service, the repository and the database call all become async. Libraries must have async versions.
+3. **SQLAlchemy changes:**
+   - **No lazy loading.** Touching `event.organizer` when it isn't loaded would need a hidden database call, and there is no `await` there. You get `MissingGreenlet`. Load relationships up front (`selectinload`) and set `lazy="raise"` so mistakes fail loudly.
+   - **`expire_on_commit=False`.** Otherwise reading an attribute after `commit()` triggers that same hidden reload.
+   - **An `AsyncSession` is not safe to share between concurrent tasks.** Never `gather()` two queries on one session (one connection runs one query at a time anyway). Parallel queries need separate sessions.
+4. **Harder debugging.** Stack traces go through the loop; a forgotten `await` fails silently; one slow task shows up as "everything is slow".
+5. **Testing needs care.**
+   - An async test plugin;
+   - `httpx.AsyncClient` instead of `TestClient`;
+   - engines and connections tied to the event loop they were created on ("attached to a different loop" errors).
+6. **No gain for CPU-bound work.** Async helps with waiting, never with computing.
+
+### 8. What async does NOT change
+
+- **A single request is not faster.** One RSVP takes the same ~3 ms of database time either way. Async gives **more requests waiting at once per process**, not lower latency for one.
+- **The database is still the limit.**
+  - With sync, the bottleneck is threads (40). With async it moves to **database connections**: 1,000 requests that each need a connection mean 980 wait for the pool (`pool_timeout`).
+  - PostgreSQL allows 100 connections by default, shared by every process. Beyond that you need a connection pooler (PgBouncer).
+- **Rule for both:** don't hold a database transaction open while calling a slow outside service. Commit first, then call, or use an outbox (Phase 6).
+
+### 9. FastAPI's rule: `def` or `async def`?
+
+| Endpoint body | Use | FastAPI runs it |
+| --- | --- | --- |
+| Only async calls (`await db...`, `await httpx...`) | `async def` | On the event loop |
+| Blocking calls (sync driver, `requests`, a blocking SDK) | `def` | In the 40-thread pool, safely |
+| **Blocking calls inside `async def`** | ❌ never | On the loop, and freezes it |
+| A little CPU work (validation, small JSON) | either | |
+| Heavy CPU work | `async def` + `await asyncio.to_thread(...)` (or a worker process) | |
+
+Evently is async from top to bottom, so nearly everything is `async def`. The exceptions are explicit: Argon2 in Phase 2, via `to_thread`.
+
+### 10. Why this matters for AI engineering
+
+An LLM call takes **seconds**, not milliseconds. A typical AI endpoint does several of them, plus vector-database lookups and tool calls. Often it also **streams** tokens to the phone.
+
+- **Sync:** each user holds a thread for 5–30 s, and 40 users fill the server.
+- **Async:** thousands of users can wait at once on one process. Concurrent calls (`TaskGroup`), limits (`Semaphore`), timeouts and streaming (Server-Sent Events, Phase 7) are the everyday tools.
+
+That's why the official LLM SDKs ship async clients, and why Evently practises async first on ordinary data.
+
+### 11. The Phase 1 lab: predicted vs measured
+
+A dev-only `/lab` router and `scripts/lab_load_test.py` fire **100 requests at once** at each endpoint. Each request waits 1 second. Measured on this Mac (11 cores) with one Uvicorn process:
+
+| Endpoint | Code | Predicted | **Measured** | `/health` during the burst | Why |
+| --- | --- | --- | --- | --- | --- |
+| `/lab/sync-sleep` | `def` + `time.sleep(1)` | ~3 s | **3.09 s** | 0.00 s | 40 threads: 3 rounds (40 + 40 + 20) |
+| `/lab/async-sleep` | `async def` + `await asyncio.sleep(1)` | ~1 s | **1.17 s** | 0.00 s | All 100 wait together on one thread |
+| `/lab/async-blocking` | `async def` + `time.sleep(1)` | ~100 s | **100.68 s** | **100.58 s** | The bug: the loop is frozen; requests run one by one, and `/health` hangs too |
+| `/lab/async-to-thread` | `await asyncio.to_thread(time.sleep, 1)` | ~7 s | **7.07 s** | 0.00 s | Safe again, but back to a thread pool: asyncio's default pool has `min(32, cores + 4)` = 15 threads here, so 7 rounds. FastAPI's own `run_in_threadpool` would use its 40 |
+| `/lab/db-sleep` | `SELECT pg_sleep(1)`, pool 10 + 10 | ~5 s | **5.15 s** | **5.02 s** | 20 connections: 5 rounds. Not predicted: `/health` needs a connection too, so it queued behind the slow queries |
+
+Within one request, `/lab/sequential` (5 waits of 0.2 s in a row) takes ~1 s and `/lab/concurrent` (the same 5 in a `TaskGroup`) takes ~0.2 s.
+
+`tests/test_lab.py` re-checks the main claims on every test run.
+
+---
+
+## Async SQLAlchemy Rules (Phase 1)
+
+| Rule | Why | Where |
+| --- | --- | --- |
+| `await` the call that talks to the database: `(await db.scalars(stmt)).all()` | `.all()` only reads rows that already arrived. `await db.scalars(stmt).all()` calls `.all()` on the coroutine object and fails | `event_repository.py` |
+| `expire_on_commit=False` | After commit, reading an expired attribute would need a hidden SELECT, which is impossible without `await` (`MissingGreenlet`) | `database.py` |
+| `lazy="raise"` on every relationship + `joinedload` / `selectinload` in the query | Lazy loading is a hidden SELECT, the same problem. `raise` gives a clear error instead of `MissingGreenlet` | `models/event.py`, test in `test_errors_and_async_rules.py` |
+| `joinedload` for many-to-one, `selectinload` for collections | A JOIN to a collection repeats the parent row per child; `selectinload` sends one `IN (...)` query instead | `event_repository.py` |
+| Never two queries at once on one session | One session = one connection = one query at a time. Parallel work needs separate sessions | `database.py` |
+| Sync code that needs a connection → `await connection.run_sync(fn)` | `metadata.create_all` and Alembic migrations are sync code; `run_sync` bridges them (greenlet) | `alembic/env.py`, `tests/conftest.py` |
+| `add()` is not awaited, `commit()` / `flush()` / `execute()` are | `add` only remembers the object; the others talk to PostgreSQL | `scripts/seed_demo_data.py` |
+
+## In an Async App, the Connection Pool Is the Limit (Phase 1)
+
+- **SpendWise rule:** `pool_size + max_overflow >= 40 threads`, or it could deadlock.
+- **Async:** there's no thread pool for endpoints, so that deadlock can't happen. The pool simply caps how many requests can use the database at once. The others wait cheaply.
+- **The lab showed the catch:** the pool is shared by every endpoint. 100 slow queries made `/health` wait 5 s.
+  - Keep queries short.
+  - Never hold a connection while waiting on something else (an outside service).
+- **When a request waits longer than `pool_timeout`,** SQLAlchemy raises `TimeoutError`. We answer **503 `SERVER_BUSY` + `Retry-After: 2`** instead of 500: "busy, try again", not "bug". `tests/test_errors_and_async_rules.py` causes a real pool timeout to prove it.
+- **Size the pool by what PostgreSQL can take** (`max_connections` = 100 by default, shared by every process), not by threads.
+
+## Plain `def` Inside an Async App (Phase 1)
+
+FastAPI decides per function:
+- `async def` endpoint/dependency → called on the event loop.
+- `def` endpoint/dependency → sent to the 40-thread pool, so it can't freeze the loop.
+
+So in an async app:
+- Dependencies that never block should be `async def` too (`get_event_service`), to skip the thread hop.
+- Helpers that only work on loaded data (`price_type_of`, `to_event_summary`) stay plain `def`. They're called directly from async code and don't wait for anything. (Kotlin: only functions that call suspend functions need `suspend`.)
+
+## Async Tests (Phase 1)
+
+| SpendWise | Evently |
+| --- | --- |
+| `TestClient(app)` | `AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test")` |
+| `def test_x(client)` | `async def test_x(client)` (pytest-asyncio, `asyncio_mode = auto`) |
+| `client.get(...)` | `await client.get(...)` |
+| One request at a time | `await asyncio.gather(client.get(...), client.get(...))`: real concurrency inside a test |
+
+Gotchas met:
+- **One event loop for the whole run** (`asyncio_default_*_loop_scope = session` in `pytest.ini`). A connection belongs to the loop that opened it.
+- **`ASGITransport` doesn't run the lifespan.**
+- **`raise_app_exceptions=False`** makes a crash come back as the 500 response a real client would see.
+
+## Measuring: Check Your Tool First (Phase 1)
+
+- **What happened:** the lab's first runs said `async-sleep` took 2.1 s. When the load-test client was **reused** between bursts, ~70 of 100 requests waited an extra second. A fresh client per burst gave 1.0 s for all 100.
+- **Where the problem was:** the client's kept-alive connections, not the server.
+- **Rule:** before trusting a load test, check that the load generator isn't the bottleneck. Run it twice, change one thing, compare.
+

@@ -1,0 +1,25 @@
+# ---------------------------------------------------------------------------
+# RUNTIME dependencies (what the server needs). Pinned.
+# On your machine install the dev set instead:  pip install -r requirements-dev.txt
+# ---------------------------------------------------------------------------
+
+# Web framework (+ uvicorn server, httpx, and the `fastapi` CLI).
+fastapi[standard]==0.165.0
+uvicorn==0.54.0
+
+# ORM. The [asyncio] extra installs greenlet, the bridge SQLAlchemy uses to
+# run its (sync) internals under `await` (see alembic/env.py, run_sync).
+SQLAlchemy[asyncio]==2.1.9
+
+# ASYNC PostgreSQL driver (SpendWise used psycopg 3 in sync mode).
+asyncpg==0.32.0
+
+# Database migrations (async template: alembic init -t async).
+alembic==1.20.1
+
+# Validation / settings.
+pydantic==2.14.4
+pydantic-settings==2.16.3
+
+# Async HTTP client: calls to outside services (Phase 6) and the lab load test.
+httpx==0.28.1

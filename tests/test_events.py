@@ -88,7 +88,11 @@ async def test_free_event_and_event_without_tickets_are_free(client, make_event,
 async def test_filters(client, make_event, make_organizer):
     organizer = await make_organizer()
     await make_event("Android", organizer=organizer, category=EventCategory.TECHNOLOGY, is_featured=True)
-    await make_event("Concert", organizer=organizer, category=EventCategory.MUSIC, city="Oakland")
+    # A different start time from "Android": events starting in the SAME second
+    # are ordered by their random UUID, which made this test flaky once.
+    await make_event(
+        "Concert", organizer=organizer, category=EventCategory.MUSIC, city="Oakland", starts_in=timedelta(days=3)
+    )
     await make_event(
         "Webinar",
         organizer=organizer,

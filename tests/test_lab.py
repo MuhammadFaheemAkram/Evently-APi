@@ -72,3 +72,25 @@ async def test_fan_out_concurrent_vs_sequential(client):
 
     assert sequential["tookMs"] >= 5 * WAIT * 1000 * 0.95
     assert concurrent["tookMs"] < 2 * WAIT * 1000
+
+
+async def test_password_hashing_on_the_loop_blocks_and_in_a_thread_does_not(client):
+    """
+    Phase 2: real CPU work. While 5 hashes run ON the loop (hash-blocking),
+    a /lab/async-sleep request sent at the same time can't even start until
+    they're done. With hash-to-thread it finishes in about its own 0.2 s.
+    """
+
+    async def heartbeat_during(path: str) -> float:
+        hashes = []
+        for _ in range(5):
+            hashes.append(client.get(path))
+        started = time.perf_counter()
+        sleeper = client.get("/lab/async-sleep", params={"seconds": WAIT})
+        await asyncio.gather(*hashes, sleeper)
+        return time.perf_counter() - started
+
+    blocked = await heartbeat_during("/lab/hash-blocking")
+    free = await heartbeat_during("/lab/hash-to-thread")
+
+    assert blocked > free

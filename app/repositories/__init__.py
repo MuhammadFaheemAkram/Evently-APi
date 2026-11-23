@@ -1,4 +1,6 @@
 from app.repositories.event_repository import EventRepository
 from app.repositories.organizer_repository import OrganizerRepository
+from app.repositories.refresh_token_repository import RefreshTokenRepository
+from app.repositories.user_repository import UserRepository
 
-__all__ = ["EventRepository", "OrganizerRepository"]
+__all__ = ["EventRepository", "OrganizerRepository", "RefreshTokenRepository", "UserRepository"]

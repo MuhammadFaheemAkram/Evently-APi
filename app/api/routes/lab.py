@@ -11,6 +11,8 @@ The theory is in docs/LEARNING_NOTES.md; this file produces the numbers.
     /lab/async-blocking    async def  + time.sleep            THE BUG: the whole loop stops
     /lab/async-to-thread   async def  + await to_thread(...)  the fix when you MUST call blocking code
     /lab/db-sleep          async def  + SELECT pg_sleep(...)  waiting on PostgreSQL: the POOL is the limit
+    /lab/hash-blocking     async def  + Argon2 on the loop    Phase 2: CPU work blocks like time.sleep
+    /lab/hash-to-thread    async def  + await hash_password   Phase 2: the fix used by /auth
     /lab/sequential        N awaits one after another         N × seconds
     /lab/concurrent        N awaits inside a TaskGroup        ~1 × seconds
 
@@ -28,6 +30,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import text
 
 from app.api.deps import DbSession
+from app.core.security import hash_password, password_hasher
 
 router = APIRouter(prefix="/lab", tags=["Lab (development only)"])
 
@@ -109,6 +112,31 @@ async def db_sleep(db: DbSession, seconds: Seconds = 1.0):
     started = time.perf_counter()
     await db.execute(text("SELECT pg_sleep(:seconds)"), {"seconds": seconds})
     return lab_answer("db-sleep", seconds, started)
+
+
+@router.get("/hash-blocking")
+async def hash_blocking():
+    """
+    PHASE 2 ❌: real CPU work on the loop. One Argon2 hash (~40 ms) called
+    directly inside `async def`. Not a sleep this time, but the effect is
+    the same as /lab/async-blocking: while it computes, nobody else runs.
+    """
+    started = time.perf_counter()
+    password_hasher.hash("lab-password-123")
+    return lab_answer("hash-blocking", 0, started)
+
+
+@router.get("/hash-to-thread")
+async def hash_to_thread():
+    """
+    PHASE 2 ✅: the same hash through app.core.security.hash_password, which
+    runs it in a worker thread (what /auth/register really does). The loop
+    stays free, and because argon2's C code releases the GIL, several hashes
+    can even run on several CPU cores at once.
+    """
+    started = time.perf_counter()
+    await hash_password("lab-password-123")
+    return lab_answer("hash-to-thread", 0, started)
 
 
 @router.get("/sequential")

@@ -270,3 +270,69 @@ Gotchas met:
 - **Where the problem was:** the client's kept-alive connections, not the server.
 - **Rule:** before trusting a load test, check that the load generator isn't the bottleneck. Run it twice, change one thing, compare.
 
+
+---
+
+## CPU Work in an Async Server (Phase 2)
+
+Waiting (network, database) and computing (hashing, image resizing, big JSON) are different problems:
+
+| | Waiting (I/O) | Computing (CPU) |
+| --- | --- | --- |
+| Example | `await db.execute(...)`, `await httpx.get(...)` | Argon2: ~25–40 ms of pure CPU per password |
+| Can it `await`? | Yes: the coroutine suspends | No: there's nothing to wait for, just work |
+| On the event loop | Fine | ❌ Every other request stops (`/lab/hash-blocking`: `/health` took 2.2 s) |
+| Fix | Use the async library | `await asyncio.to_thread(fn)` **and** a limit (`Semaphore`) |
+
+**Does a thread help, given the GIL?**
+- Only if the work releases the GIL. C extensions like argon2 usually do while they compute.
+- Measured: with 4 threads hashing, the main thread kept 73% of its Python speed (50% next to a pure-Python thread).
+- Pure-Python CPU work does *not* release the GIL, so it needs separate *processes* (`ProcessPoolExecutor`, a worker service), not threads.
+
+**Why a limit?**
+- `to_thread` uses asyncio's 15-thread pool. 15 Argon2 hashes × 4 lanes each ≈ 60 busy threads on 11 cores.
+- The loop wasn't blocked, but it was starved of CPU: `/health` took 0.01–1.26 s.
+- `asyncio.Semaphore(2)` lets only 2 hashes run at once; the other logins wait as suspended coroutines. `/health` went to 0.00 s, and the total time stayed the same.
+
+```python
+_hashing_slots = asyncio.Semaphore(2)
+
+async def hash_password(password: str) -> str:
+    async with _hashing_slots:                       # Kotlin: semaphore.withPermit { }
+        return await asyncio.to_thread(password_hasher.hash, password)
+```
+
+## Roles and Permissions (Phase 2)
+
+- **Authentication** (who are you?) → 401. **Authorization** (may you do this?) → 403.
+- Check permissions **on the server** in a dependency (`require_role(UserRole.ADMIN)`). The app hiding a button is UX, not security.
+- **The role comes from the database row** loaded on every request, not from a claim in the JWT. A demotion or a disabled account takes effect immediately.
+- **Mass assignment:** never let request fields choose privileges. `extra="forbid"` turns `{"role": "ADMIN"}` into a 422; the service sets `role=ATTENDEE` itself.
+- **Bootstrapping:** the first admin can't come from an endpoint (who would protect it?). It comes from a script run on the server (`scripts/create_admin.py`), like Django's `createsuperuser`.
+- **"Me" endpoints** (`/organizer/profile`, no id in the URL) can't be pointed at someone else's data.
+
+## Testing Races With asyncio.gather (Phase 2)
+
+`TestClient` (SpendWise) sends one request at a time. `AsyncClient` can send two **at the same moment**:
+
+```python
+responses = await asyncio.gather(refresh(client, token), refresh(client, token))
+assert sorted(r.status_code for r in responses) == [200, 401]   # never [200, 200]
+```
+
+Each request gets its own session and connection (as in production), so the `FOR UPDATE` row lock really is tested. The same trick proves the UNIQUE email constraint: two simultaneous registrations give one 201 and one 409. Phase 5 uses it for overselling.
+
+## Server-Generated Values After INSERT (Phase 2)
+
+`created_at` comes from PostgreSQL (`server_default=now()`), not Python. In sync SpendWise, reading it after commit could quietly run a SELECT. In async that would be `MissingGreenlet`.
+
+`/auth/register` returns `createdAt` straight after the commit without problems. SQLAlchemy 2 fetches server-generated values of an INSERT in the same statement (`INSERT ... RETURNING`). Values changed by an UPDATE on the server (`updated_at` with `onupdate=func.now()`) are not fetched. Reading those afterwards needs `await db.refresh(obj)`.
+
+## Flaky Tests From Equal Sort Keys (Phase 2)
+
+- **What happened:** a test expected two events in creation order. They started in the same second, and the API orders same-second events by `id`, a random UUID. So the test passed about 3 times in 4.
+- **Rule:** when a test asserts an order, give every row a distinct sort key, or sort the expectation the same way the API does.
+
+## Shell Gotchas (Phase 2)
+
+- **zsh doesn't split variables into words.** `c="upgrade head"; alembic $c` passes ONE argument ("upgrade head") in zsh; bash would pass two. Use separate commands, an array (`args=(upgrade head); alembic $args`), or `${=c}`.

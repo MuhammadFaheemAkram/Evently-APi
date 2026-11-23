@@ -7,6 +7,13 @@ Run from the project root (virtual env active):
     python -m scripts.seed_demo_data            # only if the database is empty
     python -m scripts.seed_demo_data --reset    # delete all events/organizers first
 
+PHASE 2: it also creates DEMO LOGINS (password = DEMO_USER_PASSWORD in .env),
+even when the events already exist:
+    attendee@evently.app        role ATTENDEE
+    mobile-craft@evently.app    role ORGANIZER, manages "Mobile Craft Guild"
+    design-loop@evently.app     ... one per demo organizer
+(Admins are NOT seeded: create one on purpose with scripts/create_admin.py.)
+
 Dates are relative to NOW (like the app's baseTimeMillis), so the events
 are always "upcoming" whenever you seed. Plus two that the public must NOT
 see: a draft and an event that already happened.
@@ -23,7 +30,9 @@ from decimal import Decimal
 
 from sqlalchemy import delete, func, select
 
+from app.core.config import settings
 from app.core.database import SessionLocal, engine
+from app.core.security import hash_password
 from app.models import (
     Event,
     EventCategory,
@@ -33,6 +42,8 @@ from app.models import (
     ScheduleSession,
     TicketKind,
     TicketType,
+    User,
+    UserRole,
 )
 
 ORGANIZERS = [
@@ -126,6 +137,45 @@ def make_event(row: tuple, organizers: list[Organizer], now: datetime) -> Event:
     return event
 
 
+async def ensure_demo_logins(db) -> None:
+    """
+    Create the demo users that don't exist yet, and link each demo organizer
+    to its login. Safe to run again: existing users are left alone.
+    """
+    if not settings.demo_user_password:
+        print("DEMO_USER_PASSWORD is not set in .env: no demo logins created.")
+        return
+
+    # ONE hash for every demo user (~40 ms in a thread) instead of one each.
+    # Argon2 salts every hash, so equal passwords normally give different
+    # hashes; sharing one is acceptable ONLY because these are throwaway demo accounts.
+    password_hash = await hash_password(settings.demo_user_password)
+
+    created = []
+    if await db.scalar(select(User).where(User.email == "attendee@evently.app")) is None:
+        db.add(User(email="attendee@evently.app", full_name="Alex Morgan", hashed_password=password_hash))
+        created.append("attendee@evently.app")
+
+    for name, _bio, slug in ORGANIZERS:
+        organizer = await db.scalar(select(Organizer).where(Organizer.name == name))
+        email = f"{slug}@evently.app"
+        if organizer is None or organizer.user_id is not None:
+            continue
+        if await db.scalar(select(User).where(User.email == email)) is not None:
+            continue
+        user = User(email=email, full_name=name, hashed_password=password_hash, role=UserRole.ORGANIZER)
+        db.add(user)
+        await db.flush()  # INSERT now, so user.id exists for the link below
+        organizer.user_id = user.id
+        created.append(email)
+
+    await db.commit()
+    if created:
+        print("Demo logins created (password = DEMO_USER_PASSWORD): " + ", ".join(created))
+    else:
+        print("Demo logins already exist.")
+
+
 async def main(reset: bool) -> None:
     async with SessionLocal() as db:
         if reset:
@@ -138,6 +188,8 @@ async def main(reset: bool) -> None:
         existing = await db.scalar(select(func.count(Organizer.id)))
         if existing:
             print(f"The database already has {existing} organizers. Use --reset to start again.")
+            await ensure_demo_logins(db)
+            await engine.dispose()
             return
 
         now = datetime.now(UTC)
@@ -164,6 +216,8 @@ async def main(reset: bool) -> None:
         await db.commit()
         print(f"Seeded {len(organizers)} organizers and {len(events)} events "
               f"({len(EVENTS)} published and upcoming, 1 draft, 1 past).")
+
+        await ensure_demo_logins(db)
 
     # Close the pool's connections before the event loop closes.
     await engine.dispose()

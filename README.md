@@ -12,7 +12,8 @@ This is the third backend in the learning path:
 | Phase | | |
 | --- | --- | --- |
 | 1 | Async foundation, events and organizers (read-only), the sync-vs-async lab | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
-| 2–8 | Auth and roles, organizer tools, discovery, RSVP/tickets, notifications, real-time, Android | [Roadmap](docs/ROADMAP.md) |
+| 2 | Users, roles (attendee / organizer / admin), async auth, password hashing off the loop | ✅ Done ([summary](docs/PHASE_2_SUMMARY.md)) |
+| 3–8 | Organizer tools, discovery, RSVP/tickets, notifications, real-time, Android | [Roadmap](docs/ROADMAP.md) |
 
 Start reading with [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md): sync vs async in detail, with the lab's measured numbers.
 
@@ -34,16 +35,17 @@ evently-api/
 ├── app/
 │   ├── main.py                 ← app, lifespan, routers (lab only when LAB_ENABLED)
 │   ├── core/                   ← config, ASYNC database, errors (+503), logging, middleware
-│   ├── models/                 ← organizers, events, ticket_types, schedule_sessions (lazy="raise")
+│   ├── models/                 ← users, refresh_tokens, organizers, events, ticket_types, schedule_sessions
 │   ├── schemas/                ← JSON shapes (camelCase)
 │   ├── repositories/           ← async queries (joinedload / selectinload)
 │   ├── services/               ← async business logic + response building
-│   └── api/routes/             ← events, organizers, health, lab
+│   └── api/routes/             ← auth, events, organizers, organizer (me), admin, health, lab
 ├── alembic/                    ← migrations (async env.py)
 ├── scripts/
-│   ├── seed_demo_data.py       ← the Android app's demo events
+│   ├── seed_demo_data.py       ← the Android app's demo events + demo logins
+│   ├── create_admin.py         ← the ONLY way to create an admin
 │   └── lab_load_test.py        ← the sync-vs-async measurements
-├── tests/                      ← async tests (27)
+├── tests/                      ← async tests (53)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 
@@ -83,6 +85,12 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgre
 
    Open http://127.0.0.1:8002/docs. Try `GET /api/v1/events`.
 
+5. Log in ("Authorize" in /docs) as `attendee@evently.app` or `mobile-craft@evently.app` (an organizer), with the `DEMO_USER_PASSWORD` from `.env`. For an admin:
+
+   ```bash
+   python -m scripts.create_admin --email you@example.com --name "Your Name"
+   ```
+
 ## Common Commands
 
 | Task | Command |
@@ -90,6 +98,7 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgre
 | Run the API | `fastapi dev app/main.py --port 8002` |
 | Run the tests | `pytest` |
 | Re-seed the demo data | `python -m scripts.seed_demo_data --reset` |
+| Create an admin | `python -m scripts.create_admin --email you@example.com --name "You"` |
 | The sync-vs-async lab | `uvicorn app.main:app --port 8002`, then `python -m scripts.lab_load_test` |
 | New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types) |
 | Apply migrations | `alembic upgrade head` |

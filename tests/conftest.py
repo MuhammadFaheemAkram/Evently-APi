@@ -23,7 +23,15 @@ and the tests can fire requests AT THE SAME TIME (asyncio.gather), which
 Phase 1's lab tests and Phase 5's overselling tests need.
 
 NOTE: ASGITransport doesn't run the app's lifespan (startup/shutdown). That's
-fine in Phase 1: our lifespan only disposes the app's engine at shutdown.
+fine: our lifespan only disposes the app's engine at shutdown.
+
+PHASE 2 - logged-in clients, one per role:
+  client            anonymous
+  attendee_client   attendee@example.com   (role ATTENDEE)
+  organizer_client  organizer@example.com  (role ORGANIZER, manages "Test Organizer")
+  admin_client      admin@example.com      (role ADMIN)
+Users are inserted straight into the database (registering an organizer or
+admin through the API is impossible on purpose), then log in through the API.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -41,6 +49,7 @@ from app.core.config import settings
 settings.lab_enabled = True
 
 from app.core.database import create_db_engine, get_db  # noqa: E402
+from app.core.security import hash_password  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402
     Base,
@@ -52,6 +61,8 @@ from app.models import (  # noqa: E402
     ScheduleSession,
     TicketKind,
     TicketType,
+    User,
+    UserRole,
 )
 
 if settings.test_database_url is None:
@@ -59,6 +70,18 @@ if settings.test_database_url is None:
 
 test_engine = create_db_engine(settings.test_database_url)
 TestSessionLocal = async_sessionmaker(bind=test_engine, autoflush=False, expire_on_commit=False)
+
+TEST_PASSWORD = "a-long-test-password"
+# Argon2 is slow on purpose (~40 ms). Hash the test password ONCE per run
+# instead of once per test user.
+_test_password_hash: str | None = None
+
+
+async def test_password_hash() -> str:
+    global _test_password_hash
+    if _test_password_hash is None:
+        _test_password_hash = await hash_password(TEST_PASSWORD)
+    return _test_password_hash
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -82,7 +105,7 @@ async def clean_tables():
     """After EVERY test: remove all rows."""
     yield
     async with test_engine.begin() as connection:
-        await connection.execute(text("TRUNCATE organizers, events, ticket_types, schedule_sessions CASCADE"))
+        await connection.execute(text("TRUNCATE users, refresh_tokens, organizers, events, ticket_types, schedule_sessions CASCADE"))
 
 
 async def override_get_db():
@@ -99,10 +122,62 @@ async def client():
     re-raising the error inside the test.
     """
     app.dependency_overrides[get_db] = override_get_db
-    transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as test_client:
+    async with make_client() as test_client:
         yield test_client
     app.dependency_overrides.clear()
+
+
+def make_client(headers: dict | None = None) -> AsyncClient:
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    return AsyncClient(transport=transport, base_url="http://test", headers=headers)
+
+
+async def create_user(email: str, role: UserRole = UserRole.ATTENDEE, full_name: str = "Test User") -> User:
+    """Insert a user directly (any role), with TEST_PASSWORD."""
+    async with TestSessionLocal() as session:
+        user = User(email=email, full_name=full_name, hashed_password=await test_password_hash(), role=role)
+        session.add(user)
+        await session.commit()
+        return user
+
+
+async def login(client: AsyncClient, email: str) -> dict:
+    """Log in through the API; returns the token response."""
+    response = await client.post("/api/v1/auth/login", data={"username": email, "password": TEST_PASSWORD})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def bearer(tokens: dict) -> dict:
+    return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+@pytest.fixture
+async def attendee_client(client):
+    await create_user("attendee@example.com", full_name="Alex Attendee")
+    tokens = await login(client, "attendee@example.com")
+    async with make_client(bearer(tokens)) as logged_in:
+        yield logged_in
+
+
+@pytest.fixture
+async def organizer_client(client):
+    """An ORGANIZER who manages the organizer profile "Test Organizer"."""
+    user = await create_user("organizer@example.com", role=UserRole.ORGANIZER, full_name="Olivia Organizer")
+    async with TestSessionLocal() as session:
+        session.add(Organizer(name="Test Organizer", bio="We run test events.", user_id=user.id))
+        await session.commit()
+    tokens = await login(client, "organizer@example.com")
+    async with make_client(bearer(tokens)) as logged_in:
+        yield logged_in
+
+
+@pytest.fixture
+async def admin_client(client):
+    await create_user("admin@example.com", role=UserRole.ADMIN, full_name="Ada Admin")
+    tokens = await login(client, "admin@example.com")
+    async with make_client(bearer(tokens)) as logged_in:
+        yield logged_in
 
 
 @pytest.fixture

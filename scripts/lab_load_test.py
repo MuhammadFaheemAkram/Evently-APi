@@ -10,6 +10,7 @@ RUNNING server and measure what happens. (Theory: docs/LEARNING_NOTES.md.)
        python -m scripts.lab_load_test                    # every endpoint, 100 requests each
        python -m scripts.lab_load_test --requests 20      # quicker
        python -m scripts.lab_load_test --only async-sleep db-sleep
+       python -m scripts.lab_load_test --only hash-blocking hash-to-thread   # Phase 2
 
 For each endpoint it prints:
   - total:   how long ALL the requests took together
@@ -32,6 +33,8 @@ import httpx
 
 BASE_URL = "http://127.0.0.1:8002"
 ENDPOINTS = ["sync-sleep", "async-sleep", "async-blocking", "async-to-thread", "db-sleep"]
+# Phase 2: real CPU work (one Argon2 hash each). They ignore --seconds.
+HASH_ENDPOINTS = ["hash-blocking", "hash-to-thread"]
 
 
 async def timed_get(client: httpx.AsyncClient, path: str, params: dict | None = None) -> tuple[float, dict]:
@@ -93,6 +96,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Sync vs async load test against /lab endpoints.")
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--seconds", type=float, default=1.0)
-    parser.add_argument("--only", nargs="*", choices=ENDPOINTS)
+    parser.add_argument("--only", nargs="*", choices=ENDPOINTS + HASH_ENDPOINTS)
     arguments = parser.parse_args()
     asyncio.run(main(arguments.requests, arguments.seconds, arguments.only))

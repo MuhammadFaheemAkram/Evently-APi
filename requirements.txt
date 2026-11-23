@@ -23,3 +23,10 @@ pydantic-settings==2.16.3
 
 # Async HTTP client: calls to outside services (Phase 6) and the lab load test.
 httpx==0.28.1
+
+# Authentication (Phase 2), as in SpendWise:
+#   pwdlib[argon2]: Argon2id password hashing (CPU-heavy: run it OFF the event loop)
+#   PyJWT:          signs and verifies access tokens
+#   (email-validator, for EmailStr, comes with fastapi[standard])
+pwdlib[argon2]==0.4.2
+PyJWT==2.15.1

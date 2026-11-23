@@ -7,7 +7,7 @@ Each phase ends with:
 - an updated README and LEARNING_NOTES;
 - a review, then a commit.
 
-**Status:** Phase 1 done (awaiting review). See `docs/PHASE_1_SUMMARY.md`.
+**Status:** Phases 1–2 done (Phase 2 awaiting review). See `docs/PHASE_N_SUMMARY.md`.
 
 ## Why Evently, and Why Async
 
@@ -134,8 +134,8 @@ Auth (as SpendWise)
 
 | # | Phase | Main new concepts | Status |
 | --- | --- | --- | --- |
-| 1 | **Async foundation** + organizers and events (read) | Event loop; `create_async_engine` + asyncpg; `AsyncSession`, `expire_on_commit=False`; async Alembic; async tests; **the sync-vs-async lab** (measured); pool sizing when threads are no longer the limit; error format and request IDs carried over from SpendWise | ✅ Done (review) |
-| 2 | Users, roles and auth | Porting JWT + refresh tokens to async; **CPU work off the event loop** (Argon2 in `asyncio.to_thread`); roles and a `require_role` dependency; organizer accounts | |
+| 1 | **Async foundation** + organizers and events (read) | Event loop; `create_async_engine` + asyncpg; `AsyncSession`, `expire_on_commit=False`; async Alembic; async tests; **the sync-vs-async lab** (measured); pool sizing when threads are no longer the limit; error format and request IDs carried over from SpendWise | ✅ Done |
+| 2 | Users, roles and auth | Porting JWT + refresh tokens to async; **CPU work off the event loop** (Argon2 in `asyncio.to_thread` + a `Semaphore`, measured); roles and a `require_role` dependency; organizer accounts | ✅ Done (review) |
 | 3 | Organizer event management | Draft → published → cancelled state machine; ticket types and sessions; ownership by role; **no lazy loading in async** (`MissingGreenlet`, `selectinload`, `lazy="raise"`); N+1 queries | |
 | 4 | Discovery | Full-text search (`tsvector`, GIN); filters; **cursor pagination**; featured/upcoming; saved events and bookmarks; per-user flags on shared content | |
 | 5 | RSVP and tickets | **Overselling under concurrency**: conditional `UPDATE … WHERE sold < capacity` vs `SELECT … FOR UPDATE`, proved by a test firing 100 bookings at 10 seats with `asyncio.gather`; transactions in async; **idempotency keys** for mobile retries; partial unique index; cancel releases the seat; ticket codes and an idempotent check-in | |
@@ -153,3 +153,8 @@ Auth (as SpendWise)
 
 - `GET /events/featured` became the filter `GET /events?featured=true`.
 - Offset paging for now (as in SpendWise); cursor paging arrives with search in Phase 4.
+
+### Adjustments made during Phase 2
+
+- User settings (preferred city, reminder time, notifications) stay in Phase 7; Phase 2 stores only the time zone.
+- Password hashing got a concurrency limit (`PASSWORD_HASH_CONCURRENCY`, default 2) after the lab showed `to_thread` alone starving the loop of CPU.

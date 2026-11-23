@@ -4,11 +4,13 @@ Base.metadata, which Alembic and the tests need.
 """
 
 from app.models.base import Base
-from app.models.enums import EventCategory, EventStatus, LocationType, PriceType, TicketKind
+from app.models.enums import EventCategory, EventStatus, LocationType, PriceType, TicketKind, UserRole
 from app.models.event import Event
 from app.models.organizer import Organizer
+from app.models.refresh_token import RefreshToken
 from app.models.schedule_session import ScheduleSession
 from app.models.ticket_type import TicketType
+from app.models.user import User
 
 __all__ = [
     "Base",
@@ -18,7 +20,10 @@ __all__ = [
     "LocationType",
     "Organizer",
     "PriceType",
+    "RefreshToken",
     "ScheduleSession",
     "TicketKind",
     "TicketType",
+    "User",
+    "UserRole",
 ]

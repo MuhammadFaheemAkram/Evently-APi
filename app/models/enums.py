@@ -10,6 +10,23 @@ Android analogy: `enum class EventCategory { TECHNOLOGY, BUSINESS, ... }`.
 from enum import StrEnum
 
 
+class UserRole(StrEnum):
+    """
+    What a user may do (Phase 2). One role per user, stored on `users.role`:
+
+        ATTENDEE   everyone who registers: browse, save, RSVP (later phases)
+        ORGANIZER  has an organizer profile and manages its events (Phase 3)
+        ADMIN      creates organizer profiles, disables accounts
+
+    Nobody can choose their role at registration: an admin makes a user an
+    ORGANIZER, and the first ADMIN is created with scripts/create_admin.py.
+    """
+
+    ATTENDEE = "ATTENDEE"
+    ORGANIZER = "ORGANIZER"
+    ADMIN = "ADMIN"
+
+
 class EventCategory(StrEnum):
     """The 8 categories of the Android app (domain/model/EventCategory.kt)."""
 

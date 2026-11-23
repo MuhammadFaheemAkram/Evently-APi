@@ -7,6 +7,7 @@ environment (dev, test, production) live here, never hard-coded in the code.
 
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # app/core/config.py -> go up 3 levels to reach the project root.
@@ -37,6 +38,21 @@ class Settings(BaseSettings):
 
     # All business endpoints live under this prefix, e.g. /api/v1/events.
     api_v1_prefix: str = "/api/v1"
+
+    # --- Authentication (Phase 2), as in SpendWise -------------------------
+    # Signs the access tokens. Required, at least 32 characters.
+    jwt_secret_key: str = Field(min_length=32)
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 60
+    refresh_token_expire_days: int = 30
+
+    # How many Argon2 hashes may run at the same time (see app/core/security.py).
+    # Each hash already uses 4 CPU lanes, so about cores ÷ 4 keeps CPU free
+    # for the event loop. 2 suits this 11-core Mac.
+    password_hash_concurrency: int = Field(default=2, ge=1)
+
+    # Only used by scripts/seed_demo_data.py for the demo logins.
+    demo_user_password: str | None = None
 
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"

@@ -102,6 +102,7 @@ def make_event(row: tuple, organizers: list[Organizer], now: datetime) -> Event:
     starts_at = (now + timedelta(days=days)).replace(hour=18, minute=0, second=0, microsecond=0)
     event = Event(
         organizer=organizers[organizer_index],
+        organizer_name=organizers[organizer_index].name,  # Phase 4: the search copy
         title=title,
         description=description,
         category=category,

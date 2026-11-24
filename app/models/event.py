@@ -41,7 +41,8 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, String, Text, text
+from sqlalchemy import Boolean, CheckConstraint, Computed, DateTime, Enum, ForeignKey, Index, String, Text, text
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -65,14 +66,32 @@ class Event(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         # The public list asks "PUBLISHED events, ordered by start time" on
         # every request. A PARTIAL index (only published rows) is smaller and
         # exactly matches that question. Drafts never touch it.
+        # PHASE 4: (starts_at, id), the exact sort key of CURSOR paging, so
+        # "the next 20 after (starts_at, id)" is one index range scan.
         Index(
-            "ix_events_published_starts_at",
+            "ix_events_published_starts_at_id",
             "starts_at",
+            "id",
             postgresql_where=text("status = 'PUBLISHED'"),
         ),
+        # PHASE 4: full-text search. GIN = an "inverted index": for every word,
+        # the list of rows containing it (like the index at the back of a book).
+        Index("ix_events_search_vector", "search_vector", postgresql_using="gin"),
     )
 
     organizer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizers.id"), index=True)
+
+    # PHASE 4: a COPY of the organizer's name, ONLY so the generated search
+    # column below can include it (a generated column can't read another table).
+    #
+    # DENORMALIZATION: the same fact stored twice, on purpose. The price: it
+    # must be kept in sync. Every place that sets it is explicit:
+    #   - creating an event copies organizer.name (OrganizerEventService)
+    #   - renaming an organizer updates all their events in the SAME transaction
+    #     (OrganizerProfileService.update_profile)
+    # NOT NULL, so code that forgets to set it fails loudly instead of creating
+    # an event nobody can find by organizer.
+    organizer_name: Mapped[str] = mapped_column(String(100))
 
     title: Mapped[str] = mapped_column(String(150))
     description: Mapped[str] = mapped_column(Text, default="")
@@ -95,6 +114,37 @@ class Event(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     meeting_url: Mapped[str | None] = mapped_column(String(500))
 
     banner_url: Mapped[str | None] = mapped_column(String(500))
+
+    # PHASE 4: FULL-TEXT SEARCH. A GENERATED column: PostgreSQL computes it
+    # from the other columns on every INSERT/UPDATE (we never write it), and
+    # STORES it, so the GIN index above can index it.
+    #
+    #   to_tsvector('english', 'Design Systems Workshops')
+    #     -> 'design':1 'system':2 'workshop':3      (lower-case, stemmed, no stop words)
+    #
+    # setweight A/B/C marks where a word came from (title > description >
+    # place and organizer). Phase 4 matches on all of them; the weights are
+    # there for ranking by relevance later.
+    #
+    # ONE document per event (including organizer_name) matters for
+    # correctness: "guild -android" must look at all the event's words at
+    # once. The first version matched the organizer's name separately and
+    # returned the Android event for "guild -android" (tests/test_discovery.py).
+    search_vector: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "setweight(to_tsvector('english'::regconfig, coalesce(title, '')), 'A') || "
+            "setweight(to_tsvector('english'::regconfig, coalesce(description, '')), 'B') || "
+            "setweight(to_tsvector('english'::regconfig, "
+            "coalesce(venue_name, '') || ' ' || coalesce(city, '') || ' ' || organizer_name), 'C')",
+            persisted=True,
+        ),
+        # Never loaded into Python: only SQL uses it (WHERE search_vector @@ ...).
+        # deferred = not in normal SELECTs; raiseload = reading it in Python is
+        # a clear error instead of a hidden query (the lazy="raise" idea, for a column).
+        deferred=True,
+        deferred_raiseload=True,
+    )
     is_featured: Mapped[bool] = mapped_column(Boolean, default=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Phase 3: set by POST /organizer/events/{id}/cancel. The reason is shown

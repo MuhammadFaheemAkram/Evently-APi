@@ -7,10 +7,11 @@ dependency (app/api/deps.py), so it can only ever touch THAT profile: there's
 no organizer id in the URL to tamper with.
 """
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
-from app.models import Organizer
+from app.models import Event, Organizer
 from app.repositories import OrganizerRepository
 from app.schemas import OrganizerProfileUpdate
 
@@ -36,6 +37,12 @@ class OrganizerProfileService:
             if is_different_name and await self.organizers.get_by_name(new_name) is not None:
                 raise ConflictError("An organizer with this name already exists.")
             self.organizer.name = new_name
+            # Phase 4: keep the denormalized copy on every event in sync, in the
+            # SAME transaction (one UPDATE for all of them). Otherwise searching
+            # for the new name would miss this organizer's events.
+            await self.db.execute(
+                update(Event).where(Event.organizer_id == self.organizer.id).values(organizer_name=new_name)
+            )
 
         if changes.get("bio") is not None:
             self.organizer.bio = changes["bio"]

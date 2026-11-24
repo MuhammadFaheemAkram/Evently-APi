@@ -7,7 +7,7 @@ Each phase ends with:
 - an updated README and LEARNING_NOTES;
 - a review, then a commit.
 
-**Status:** Phases 1–3 done (Phase 3 awaiting review). See `docs/PHASE_N_SUMMARY.md`.
+**Status:** Phases 1–4 done (Phase 4 awaiting review). See `docs/PHASE_N_SUMMARY.md`.
 
 ## Why Evently, and Why Async
 
@@ -108,7 +108,7 @@ outbox           id, user_id, kind, payload JSONB, due_at, sent_at, attempts, la
 
 ```text
 Public / attendee
-  GET    /events?q=&category=&from=&to=&price=&location=&city=&cursor=&limit=
+  GET    /events?q=&category=&from=&to=&price=&location=&city=&featured=&cursor=&limit=
   GET    /events?featured=true             (a filter, not a separate endpoint, so it combines with the others)
   GET    /events/{id}                      organizer, ticket types + seats left, isSaved, isRsvped
   GET    /events/{id}/sessions
@@ -136,8 +136,8 @@ Auth (as SpendWise)
 | --- | --- | --- | --- |
 | 1 | **Async foundation** + organizers and events (read) | Event loop; `create_async_engine` + asyncpg; `AsyncSession`, `expire_on_commit=False`; async Alembic; async tests; **the sync-vs-async lab** (measured); pool sizing when threads are no longer the limit; error format and request IDs carried over from SpendWise | ✅ Done |
 | 2 | Users, roles and auth | Porting JWT + refresh tokens to async; **CPU work off the event loop** (Argon2 in `asyncio.to_thread` + a `Semaphore`, measured); roles and a `require_role` dependency; organizer accounts | ✅ Done |
-| 3 | Organizer event management | Draft → published → cancelled state machine; ticket types and sessions; ownership by role; **no lazy loading in async** (`MissingGreenlet`, `selectinload`, `lazy="raise"`); N+1 queries (counted in a test); check-then-act races and `FOR UPDATE` | ✅ Done (review) |
-| 4 | Discovery | Full-text search (`tsvector`, GIN); filters; **cursor pagination**; featured/upcoming; saved events and bookmarks; per-user flags on shared content | |
+| 3 | Organizer event management | Draft → published → cancelled state machine; ticket types and sessions; ownership by role; **no lazy loading in async** (`MissingGreenlet`, `selectinload`, `lazy="raise"`); N+1 queries (counted in a test); check-then-act races and `FOR UPDATE` | ✅ Done |
+| 4 | Discovery | Full-text search (`tsvector`, GIN); filters; **cursor pagination**; featured/upcoming; saved events and bookmarks; per-user flags on shared content; denormalized search document; measured with EXPLAIN ANALYZE | ✅ Done (review) |
 | 5 | RSVP and tickets | **Overselling under concurrency**: conditional `UPDATE … WHERE sold < capacity` vs `SELECT … FOR UPDATE`, proved by a test firing 100 bookings at 10 seats with `asyncio.gather`; transactions in async; **idempotency keys** for mobile retries; partial unique index; cancel releases the seat; ticket codes and an idempotent check-in | |
 | 6 | Notifications and background work | **Outbox pattern** (written in the same transaction as the RSVP); an async worker (SKIP LOCKED again); **fan-out**: sending to many phones at once with `TaskGroup` + `Semaphore` + timeouts + retries with backoff, against a fake push service; reminders N minutes before; "event cancelled" to all ticket holders; graceful shutdown and task cancellation | |
 | 7 | Real-time and production | **Server-Sent Events** (live seats left) vs polling vs WebSockets; detecting disconnects; rate limiting on login/RSVP; settings; a load test of booking; Docker with several Uvicorn workers | |
@@ -164,3 +164,10 @@ Auth (as SpendWise)
 - Ticket types and sessions are managed through the organizer's event (`/organizer/events/{id}/ticket-types`, `/sessions`) rather than as top-level resources.
 - `isFeatured` stays an editorial (admin) decision; organizers can't set it. No admin endpoint for it yet.
 - Phase 2's concurrent-refresh test was found not to prove its lock, and was fixed (see PHASE_3_SUMMARY.md).
+
+### Adjustments made during Phase 4
+
+- Cursor paging replaced offset/total on every event list (a breaking change before any client used it).
+- `events.organizer_name` (a denormalized copy) was added so the search document can include the organizer.
+- `isRsvped` and the RSVP-status filter move to Phase 5, which creates tickets.
+- The planned parallel-queries lab was not built; Phase 4 instead proves the rule behind it (one AsyncSession refuses concurrent queries).

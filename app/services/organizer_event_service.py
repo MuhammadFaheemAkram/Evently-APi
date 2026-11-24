@@ -223,6 +223,8 @@ class OrganizerEventService:
             raise BusinessRuleError("An event must start in the future.")
         event = Event(
             organizer_id=self.organizer.id,
+            # Phase 4: the denormalized copy the search column reads (see models/event.py).
+            organizer_name=self.organizer.name,
             status=EventStatus.DRAFT,
             is_featured=False,  # featuring is an editorial decision, not the organizer's
             # Start with EMPTY collections. On a brand-new object SQLAlchemy has

@@ -14,7 +14,8 @@ This is the third backend in the learning path:
 | 1 | Async foundation, events and organizers (read-only), the sync-vs-async lab | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
 | 2 | Users, roles (attendee / organizer / admin), async auth, password hashing off the loop | ✅ Done ([summary](docs/PHASE_2_SUMMARY.md)) |
 | 3 | Organizer event management: drafts, publish checklist, cancel, ticket types, agenda | ✅ Done ([summary](docs/PHASE_3_SUMMARY.md)) |
-| 4–8 | Discovery, RSVP/tickets, notifications, real-time, Android | [Roadmap](docs/ROADMAP.md) |
+| 4 | Discovery: full-text search, cursor paging, filters, saved events, bookmarks | ✅ Done ([summary](docs/PHASE_4_SUMMARY.md)) |
+| 5–8 | RSVP/tickets, notifications, real-time, Android | [Roadmap](docs/ROADMAP.md) |
 
 Start reading with [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md): sync vs async in detail, with the lab's measured numbers.
 
@@ -40,13 +41,14 @@ evently-api/
 │   ├── schemas/                ← JSON shapes (camelCase)
 │   ├── repositories/           ← async queries (joinedload / selectinload)
 │   ├── services/               ← async business logic + response building
-│   └── api/routes/             ← auth, events, organizers, organizer (me + my events), admin, health, lab
+│   └── api/routes/             ← auth, events, organizers, me (saved, bookmarks), organizer (me + my events), admin, health, lab
 ├── alembic/                    ← migrations (async env.py)
 ├── scripts/
 │   ├── seed_demo_data.py       ← the Android app's demo events + demo logins
 │   ├── create_admin.py         ← the ONLY way to create an admin
+│   ├── explain_search.py       ← EXPLAIN ANALYZE on 50,000 fake events (rolled back)
 │   └── lab_load_test.py        ← the sync-vs-async measurements
-├── tests/                      ← async tests (71)
+├── tests/                      ← async tests (92)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 
@@ -100,6 +102,7 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgre
 | Run the tests | `pytest` |
 | Re-seed the demo data | `python -m scripts.seed_demo_data --reset` |
 | Create an admin | `python -m scripts.create_admin --email you@example.com --name "You"` |
+| Measure the search and paging indexes | `python -m scripts.explain_search` |
 | The sync-vs-async lab | `uvicorn app.main:app --port 8002`, then `python -m scripts.lab_load_test` |
 | New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types) |
 | Apply migrations | `alembic upgrade head` |

@@ -37,7 +37,7 @@ from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models import Organizer, User, UserRole
 from app.repositories import OrganizerRepository, UserRepository
-from app.services import AdminService, AuthService, EventService, OrganizerEventService, OrganizerProfileService
+from app.services import AdminService, AuthService, EventService, MeService, OrganizerEventService, OrganizerProfileService
 
 # "An AsyncSession, created by get_db()".
 DbSession = Annotated[AsyncSession, Depends(get_db)]
@@ -71,6 +71,29 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+async def get_optional_user(
+    db: DbSession,
+    token: Annotated[str | None, Depends(oauth2_scheme)],
+) -> User | None:
+    """
+    PHASE 4: for PUBLIC endpoints that add per-user details when they can.
+
+        no Authorization header  -> None (anonymous: same answer for everyone)
+        a valid token            -> the User (isSaved / isBookmarked filled in)
+        a BAD or expired token   -> 401, not anonymous
+
+    Why 401 for a bad token instead of quietly treating it as anonymous? The
+    app thinks it's logged in. Silently answering "nothing saved" would show
+    a wrong screen; a 401 makes the app refresh its token (OkHttp Authenticator).
+    """
+    if token is None:
+        return None
+    return await get_current_user(db, token)
+
+
+OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 
 
 def require_role(*allowed: UserRole) -> Callable[[User], Awaitable[User]]:
@@ -116,8 +139,12 @@ CurrentOrganizer = Annotated[Organizer, Depends(get_current_organizer)]
 # ------------------------------------------------------------------ services
 
 
-async def get_event_service(db: DbSession) -> EventService:
-    return EventService(db)
+async def get_event_service(db: DbSession, user: OptionalUser) -> EventService:
+    return EventService(db, user)
+
+
+async def get_me_service(db: DbSession, user: CurrentUser) -> MeService:
+    return MeService(db, user)
 
 
 async def get_auth_service(db: DbSession) -> AuthService:
@@ -141,3 +168,4 @@ AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 AdminServiceDep = Annotated[AdminService, Depends(get_admin_service)]
 OrganizerProfileServiceDep = Annotated[OrganizerProfileService, Depends(get_organizer_profile_service)]
 OrganizerEventServiceDep = Annotated[OrganizerEventService, Depends(get_organizer_event_service)]
+MeServiceDep = Annotated[MeService, Depends(get_me_service)]

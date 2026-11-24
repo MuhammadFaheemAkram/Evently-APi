@@ -10,6 +10,7 @@ from app.schemas.auth import (
     UserUpdate,
 )
 from app.schemas.event import (
+    BookmarkedSessionResponse,
     EventDetailResponse,
     EventFilters,
     EventPage,
@@ -35,6 +36,7 @@ from app.schemas.organizer_event import (
 )
 
 __all__ = [
+    "BookmarkedSessionResponse",
     "EventCancel",
     "EventCreate",
     "EventUpdate",

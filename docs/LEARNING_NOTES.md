@@ -415,3 +415,91 @@ Now: with the lock, pass; without it, fail every time (`(200, 204)` and `[200, 2
 
 - **What happened:** autogenerate saw the two new columns but not the two new `CheckConstraint`s, and `alembic check` reported "no changes".
 - **Rule:** after adding a CHECK in a model, write `op.create_check_constraint(op.f("ck_..."), ...)` by hand. `op.f()` stops the naming convention from adding the prefix twice.
+
+---
+
+## Full-Text Search in PostgreSQL (Phase 4)
+
+```sql
+SELECT to_tsvector('english', 'Learning Habits Workshop');
+-- 'habit':2 'learn':1 'workshop':3        lower-case, STEMMED, positions; stop words dropped
+
+SELECT websearch_to_tsquery('english', 'workshops -music');
+-- 'workshop' & !'music'
+
+WHERE search_vector @@ websearch_to_tsquery('english', :q)   -- "matches"
+```
+
+| | `LIKE '%term%'` | Full-text search |
+| --- | --- | --- |
+| Matches | Letter sequences ("art" matches "smart") | Words, stemmed ("workshops" = "workshop") |
+| Index | A B-tree can't help a leading `%` | GIN index on the tsvector |
+| Syntax for users | None | `"phrase"`, `-exclude`, `or` via `websearch_to_tsquery` |
+| Ranking | No | `ts_rank` with weights A–D |
+| Typos | No | No (add `pg_trgm`) |
+
+How we built it:
+- **A STORED generated column** (`Computed(..., persisted=True)`): PostgreSQL recomputes it on every write. It's never written from Python and never read (`deferred_raiseload`).
+- **A GIN index:** an inverted index, word → rows, like the index at the back of a book.
+- **One document per event.** It includes the organizer's name, so every word of a query is judged against the whole event. Matching each source separately broke `-exclude` and multi-word queries.
+
+## Denormalization (Phase 4)
+
+A generated column can only read its own row, so `events.organizer_name` copies the organizer's name: the same fact stored twice, on purpose.
+
+**Rules:**
+- Every write path is explicit: creating an event copies the name, and a rename updates all of that organizer's events in the same transaction.
+- `NOT NULL`, so code that forgets fails loudly.
+- A test proves a rename is searchable.
+
+**Alternatives:** a database trigger (automatic, but hidden), or a search engine fed by events.
+
+## Cursor (Keyset) Pagination (Phase 4)
+
+```sql
+-- OFFSET: skip N, then take 20. Shifts when rows are added; reads and discards N rows.
+ORDER BY starts_at, id LIMIT 20 OFFSET 40000
+-- CURSOR: take 20 AFTER a position. Stable, and starts right at the position in the index.
+WHERE (starts_at, id) > ('2026-11-28T18:00:00Z', '4887c71d-...') ORDER BY starts_at, id LIMIT 21
+```
+
+- The sort key must be **unique**, hence `id` as a tie-breaker. An index on exactly `(starts_at, id)`.
+- **LIMIT n + 1:** the extra row says whether there's a next page, with no `COUNT(*)`.
+- **Opaque cursors** (base64 JSON): clients send them back and never build them. A broken one → 422.
+- **Measured at row 40,000:** OFFSET 5–18 ms, cursor 0.02–0.035 ms.
+- **Kotlin comparison:** Paging 3's `nextKey`.
+
+## Per-User State on Shared Content (Phase 4)
+
+**Link tables** `saved_events (user_id, event_id)`:
+- a composite primary key, so each pair can exist only once;
+- `ON CONFLICT DO NOTHING` makes saving **idempotent**, so `PUT` can be retried safely.
+
+**Flags on a page:**
+- one `SELECT event_id FROM saved_events WHERE user_id = ? AND event_id IN (...)`;
+- then a set lookup per event in Python;
+- a test proves the query count is the same for 1 or 8 events.
+
+**Optional auth:**
+- no token → anonymous;
+- a bad token → 401. The app believes it's logged in, so the error must be visible.
+
+**Caching:** a response that depends on who asks needs `Cache-Control: private` or `Vary: Authorization` before any CDN may cache it.
+
+## gather vs TaskGroup When Something Fails (Phase 4)
+
+```python
+await asyncio.gather(a(), b())        # b fails -> the error is raised, BUT a() KEEPS RUNNING
+async with asyncio.TaskGroup() as g:  # b fails -> a() is CANCELLED and awaited, then ExceptionGroup
+    g.create_task(a()); g.create_task(b())
+```
+
+Met for real: a test sent two queries on one `AsyncSession`. SQLAlchemy refused the second, but with `gather` the first was still running when the session closed (`IllegalStateChangeError`).
+- **Prefer `TaskGroup`:** structured concurrency, like Kotlin's `coroutineScope`.
+- **Catch its errors** with `except* SomeError` or `pytest.raises(ExceptionGroup)` + `group_contains`.
+
+## Measuring Indexes (Phase 4)
+
+- **Small tables lie:** with 10 rows PostgreSQL reads the table directly, and that's faster. Test indexes on realistic amounts of data.
+- **`scripts/explain_search.py`:** inserts 50,000+ rows in a transaction, `ANALYZE`, `EXPLAIN (ANALYZE, BUFFERS)`, `ROLLBACK`. Real plans, no leftover data.
+- **To see what the index is worth,** compare with `SET LOCAL enable_indexscan = off` (and `enable_bitmapscan`).

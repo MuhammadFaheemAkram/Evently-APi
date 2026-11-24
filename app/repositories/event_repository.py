@@ -1,64 +1,95 @@
 """
-EventRepository: every database query for events (and their sessions).
+EventRepository: the PUBLIC event queries (Phase 1, extended in Phase 4).
 
-The same rules as SpendWise's repositories (only talk to the database, never
-commit, never raise HTTP errors), plus the async ones:
+The async rules from Phase 1 still apply:
+  1. `await` the call that talks to PostgreSQL: (await self.db.scalars(stmt)).all()
+  2. Relationships are loaded EXPLICITLY (joinedload / selectinload); models are lazy="raise"
+  3. Queries on one session run one after another, never with asyncio.gather
 
-  1. Every method is `async def`, and every database call is AWAITED:
-         SpendWise:  self.db.scalars(statement).all()
-         Evently:    (await self.db.scalars(statement)).all()
-     The `await` is on the call that TALKS to PostgreSQL. `.all()` only
-     reads rows that have already arrived, so it isn't awaited.
-     The brackets matter: `await self.db.scalars(statement).all()` would try
-     to call .all() on the coroutine object before awaiting it.
-
-  2. Relationships are loaded EXPLICITLY (the models use lazy="raise"):
-         joinedload(Event.organizer)      many-to-one: one JOIN in the same query
-         selectinload(Event.ticket_types) one-to-many: ONE extra query for ALL
-                                          events of the page:
-                                          SELECT ... WHERE event_id IN (...)
-     Why not joinedload for ticket types too? A JOIN repeats each event row
-     once per ticket type (3 ticket types = 3 copies of the event row, with
-     its long description). selectinload sends the event rows once.
-
-  3. Queries on one session run ONE AFTER ANOTHER, never with asyncio.gather
-     (one session = one connection = one query at a time).
+PHASE 4 adds:
+  - full-text search (`q`): the generated `search_vector` column + GIN index
+    (it includes the organizer's name, via the denormalized events.organizer_name)
+  - `price` and `location` filters
+  - cursor paging: WHERE (starts_at, id) > (cursor) ORDER BY starts_at, id LIMIT n + 1
+  - `saved_by`: the same list, limited to one user's saved events
 """
 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, literal_column, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
-from app.models import Event, EventStatus, ScheduleSession
+from app.core.cursor import decode_cursor
+from app.models import Event, EventStatus, PriceType, SavedEvent, ScheduleSession, TicketType
 from app.schemas import EventFilters
+
+# The text-search configuration: English stemming ("workshops" -> "workshop")
+# and stop words ("the", "and" ignored). Written as SQL, not a bound
+# parameter, so PostgreSQL sees the type `regconfig` it expects.
+ENGLISH = literal_column("'english'::regconfig")
+
+
+def search_condition(q: str):
+    """
+    Events whose search document (title, description, venue, city, organizer)
+    matches the user's words. ONE document per event, so "guild -android"
+    and "guild kotlin" judge all of an event's words together.
+
+    websearch_to_tsquery understands what people type into search boxes:
+        android workshop      -> both words (AND)
+        "design systems"      -> that exact phrase
+        music -live           -> music, but not live
+        android or kotlin     -> either
+    and never raises a syntax error on odd input (to_tsquery would).
+
+    `@@` means "this tsvector matches this tsquery".
+    """
+    query = func.websearch_to_tsquery(ENGLISH, q)
+    return Event.search_vector.op("@@")(query)
 
 
 class EventRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    def _published_events(self, filters: EventFilters, organizer_id: uuid.UUID | None, now: datetime) -> Select:
-        """
-        The WHERE part shared by the list and the count. Builds a statement
-        object only: nothing is sent to PostgreSQL here, so this is a plain `def`.
-        """
+    def _published_events(
+        self,
+        filters: EventFilters,
+        now: datetime,
+        organizer_id: uuid.UUID | None,
+        saved_by: uuid.UUID | None,
+    ) -> Select:
+        """The WHERE part. Builds a statement object only (no database work, plain `def`)."""
         statement = select(Event).where(Event.status == EventStatus.PUBLISHED)
 
         if not filters.include_past:
-            # "Upcoming" = not finished yet, so an event that is happening
-            # right now is still listed.
+            # "Upcoming" = not finished yet, so an event happening right now is still listed.
             statement = statement.where(Event.ends_at > now)
         if organizer_id is not None:
             statement = statement.where(Event.organizer_id == organizer_id)
+        if saved_by is not None:
+            saved_ids = select(SavedEvent.event_id).where(SavedEvent.user_id == saved_by)
+            statement = statement.where(Event.id.in_(saved_ids))
+        if filters.q is not None:
+            statement = statement.where(search_condition(filters.q))
         if filters.category is not None:
             statement = statement.where(Event.category == filters.category)
         if filters.city is not None:
             statement = statement.where(func.lower(Event.city) == filters.city.strip().lower())
         if filters.featured is not None:
             statement = statement.where(Event.is_featured == filters.featured)
+        if filters.location is not None:
+            statement = statement.where(Event.location_type == filters.location)
+        if filters.price is not None:
+            # .any() = EXISTS (SELECT 1 FROM ticket_types WHERE event_id = events.id AND price > 0):
+            # a correlated subquery, evaluated per event row, stopping at the first match.
+            has_paid_ticket = Event.ticket_types.any(TicketType.price > 0)
+            if filters.price == PriceType.PAID:
+                statement = statement.where(has_paid_ticket)
+            else:
+                statement = statement.where(~has_paid_ticket)
         if filters.starts_from is not None:
             statement = statement.where(Event.starts_at >= filters.starts_from)
         if filters.starts_before is not None:
@@ -70,26 +101,27 @@ class EventRepository:
         filters: EventFilters,
         now: datetime,
         organizer_id: uuid.UUID | None = None,
-    ) -> tuple[list[Event], int]:
-        """One page of published events + how many match in total."""
-        base = self._published_events(filters, organizer_id, now)
+        saved_by: uuid.UUID | None = None,
+    ) -> list[Event]:
+        """
+        Up to `limit + 1` events AFTER the cursor. The service shows `limit` of
+        them; the extra one only answers "is there a next page?". That's
+        cheaper than a COUNT(*) over every match.
+        """
+        statement = self._published_events(filters, now, organizer_id, saved_by)
+        if filters.cursor is not None:
+            cursor_starts_at, cursor_id = decode_cursor(filters.cursor)
+            # A ROW comparison: (a, b) > (x, y) means a > x, or a = x and b > y.
+            # Exactly "comes after" in ORDER BY a, b, and PostgreSQL can answer it
+            # from the (starts_at, id) index.
+            statement = statement.where(tuple_(Event.starts_at, Event.id) > tuple_(cursor_starts_at, cursor_id))
 
-        # Query 1: the total. `await` = suspend until PostgreSQL answers.
-        count_statement = select(func.count()).select_from(base.subquery())
-        total = await self.db.scalar(count_statement)
-
-        # Query 2: the page. Sorted by start time; `id` breaks ties so the
-        # order is always the same (two events starting at 18:00 can't swap
-        # places between page 1 and page 2).
-        page_statement = (
-            base.options(joinedload(Event.organizer), selectinload(Event.ticket_types))
+        statement = (
+            statement.options(joinedload(Event.organizer), selectinload(Event.ticket_types))
             .order_by(Event.starts_at, Event.id)
-            .limit(filters.limit)
-            .offset(filters.offset)
+            .limit(filters.limit + 1)
         )
-        result = await self.db.scalars(page_statement)
-        # (Query 3, sent by selectinload inside the same await: the ticket types.)
-        return list(result.all()), total or 0
+        return list((await self.db.scalars(statement)).all())
 
     async def get_published(self, event_id: uuid.UUID) -> Event | None:
         """One PUBLISHED event with its organizer and ticket types; None for drafts/cancelled/unknown."""
@@ -98,8 +130,7 @@ class EventRepository:
             .where(Event.id == event_id, Event.status == EventStatus.PUBLISHED)
             .options(joinedload(Event.organizer), selectinload(Event.ticket_types))
         )
-        result = await self.db.scalars(statement)
-        return result.first()
+        return (await self.db.scalars(statement)).first()
 
     async def is_published(self, event_id: uuid.UUID) -> bool:
         statement = select(Event.id).where(Event.id == event_id, Event.status == EventStatus.PUBLISHED)
@@ -111,5 +142,13 @@ class EventRepository:
             .where(ScheduleSession.event_id == event_id)
             .order_by(ScheduleSession.starts_at, ScheduleSession.id)
         )
-        result = await self.db.scalars(statement)
-        return list(result.all())
+        return list((await self.db.scalars(statement)).all())
+
+    async def is_published_session(self, session_id: uuid.UUID) -> bool:
+        """A session that belongs to a PUBLISHED event (only those can be bookmarked)."""
+        statement = (
+            select(ScheduleSession.id)
+            .join(Event, Event.id == ScheduleSession.event_id)
+            .where(ScheduleSession.id == session_id, Event.status == EventStatus.PUBLISHED)
+        )
+        return (await self.db.scalar(statement)) is not None

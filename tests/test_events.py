@@ -29,7 +29,7 @@ async def test_lists_published_upcoming_events_soonest_first(client, make_event,
 
     assert response.status_code == 200
     assert titles(response) == ["Sooner", "Later"]
-    assert response.json()["total"] == 2
+    assert response.json()["nextCursor"] is None  # everything fit on one page
 
 
 async def test_drafts_cancelled_and_past_events_are_hidden(client, make_event, make_organizer):
@@ -120,17 +120,9 @@ async def test_a_time_without_a_time_zone_is_rejected(client):
     assert body["errors"][0]["field"] == "from"
 
 
-async def test_paging(client, make_event, make_organizer):
-    organizer = await make_organizer()
-    for day in range(1, 6):
-        await make_event(f"Day {day}", organizer=organizer, starts_in=timedelta(days=day))
-
-    response = await client.get(EVENTS, params={"limit": 2, "offset": 2})
-
-    body = response.json()
-    assert titles(response) == ["Day 3", "Day 4"]
-    assert (body["total"], body["limit"], body["offset"]) == (5, 2, 2)
+async def test_limit_is_validated(client):
     assert (await client.get(EVENTS, params={"limit": 101})).status_code == 422
+    assert (await client.get(EVENTS, params={"limit": 0})).status_code == 422
 
 
 async def test_event_detail(client, make_event):

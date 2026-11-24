@@ -11,6 +11,7 @@ from app.models.refresh_token import RefreshToken
 from app.models.schedule_session import ScheduleSession
 from app.models.ticket_type import TicketType
 from app.models.user import User
+from app.models.user_state import SavedEvent, SessionBookmark
 
 __all__ = [
     "Base",
@@ -21,7 +22,9 @@ __all__ = [
     "Organizer",
     "PriceType",
     "RefreshToken",
+    "SavedEvent",
     "ScheduleSession",
+    "SessionBookmark",
     "TicketKind",
     "TicketType",
     "User",

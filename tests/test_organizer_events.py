@@ -92,7 +92,7 @@ async def test_create_a_draft_which_the_public_cannot_see(client, organizer_clie
     assert event["publishedAt"] is None
     assert event["ticketTypes"] == [] and event["sessions"] == []
     assert (await client.get(f"/api/v1/events/{event['id']}")).status_code == 404
-    assert (await client.get("/api/v1/events")).json()["total"] == 0
+    assert (await client.get("/api/v1/events")).json()["items"] == []
 
 
 async def test_create_validation(organizer_client):

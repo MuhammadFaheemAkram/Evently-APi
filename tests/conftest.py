@@ -244,7 +244,7 @@ def make_event(db: AsyncSession, make_organizer):
             values.setdefault("published_at", now)
         if values["status"] == EventStatus.CANCELLED:
             values.setdefault("cancelled_at", now)
-        event = Event(organizer_id=organizer.id, **values)
+        event = Event(organizer_id=organizer.id, organizer_name=organizer.name, **values)
 
         if tickets is None:
             tickets = [(TicketKind.FREE, "0.00", 100, 40)]

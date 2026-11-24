@@ -1,7 +1,8 @@
 from app.services.admin_service import AdminService
 from app.services.auth_service import AuthService
 from app.services.event_service import EventService
+from app.services.me_service import MeService
 from app.services.organizer_event_service import OrganizerEventService
 from app.services.organizer_profile_service import OrganizerProfileService
 
-__all__ = ["AdminService", "AuthService", "EventService", "OrganizerEventService", "OrganizerProfileService"]
+__all__ = ["AdminService", "AuthService", "EventService", "MeService", "OrganizerEventService", "OrganizerProfileService"]

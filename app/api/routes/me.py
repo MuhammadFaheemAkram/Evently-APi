@@ -8,6 +8,11 @@ The logged-in user's personal lists (under /api/v1), Phase 4. Any role.
     PUT    /me/bookmarks/{sessionId}      bookmark -> 204
     DELETE /me/bookmarks/{sessionId}      remove   -> 204
 
+Phase 5:
+    GET    /me/tickets?when=upcoming|past my tickets (with their event and QR code)
+    GET    /me/tickets/{ticketId}
+    POST   /me/tickets/{ticketId}/cancel  gives the seat back; repeating it is harmless
+
 WHY PUT AND DELETE, NOT POST
 "Saved" is a yes/no STATE of (me, event). PUT means "make it so", and doing it
 twice leaves the same state: IDEMPOTENT. A POST would mean "create another
@@ -17,14 +22,14 @@ can be tapped twice, or retried by WorkManager, without breaking anything.)
 """
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, status
 
-from app.api.deps import MeServiceDep
-from app.schemas import BookmarkedSessionResponse, EventFilters, EventPage
+from app.api.deps import BookingServiceDep, MeServiceDep
+from app.schemas import BookmarkedSessionResponse, EventFilters, EventPage, TicketResponse
 
-router = APIRouter(prefix="/me", tags=["Me: saved events and bookmarks"])
+router = APIRouter(prefix="/me", tags=["Me: saved events, bookmarks, tickets"])
 
 
 @router.get("/saved-events", response_model=EventPage)
@@ -58,3 +63,27 @@ async def bookmark_session(session_id: uuid.UUID, service: MeServiceDep):
 @router.delete("/bookmarks/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def unbookmark_session(session_id: uuid.UUID, service: MeServiceDep):
     await service.unbookmark_session(session_id)
+
+
+# ------------------------------------------------------------- tickets (Phase 5)
+
+
+@router.get("/tickets", response_model=list[TicketResponse])
+async def list_my_tickets(service: BookingServiceDep, when: Literal["upcoming", "past"] = "upcoming"):
+    """The Tickets screen's two tabs. Cancelled tickets are included (status CANCELLED)."""
+    return await service.list_tickets(upcoming=when == "upcoming")
+
+
+@router.get("/tickets/{ticket_id}", response_model=TicketResponse)
+async def get_my_ticket(ticket_id: uuid.UUID, service: BookingServiceDep):
+    return await service.get_ticket(ticket_id)
+
+
+@router.post("/tickets/{ticket_id}/cancel", response_model=TicketResponse)
+async def cancel_my_ticket(ticket_id: uuid.UUID, service: BookingServiceDep):
+    """
+    Cancel before the event starts; the seat goes back on sale. Cancelling an
+    already-cancelled ticket returns it unchanged (safe to retry).
+    **409** checked in, or `REGISTRATION_CLOSED` once the event has started.
+    """
+    return await service.cancel_ticket(ticket_id)

@@ -18,7 +18,9 @@ Validation errors add the list of bad fields:
 The codes:
     VALIDATION_ERROR (422)  BUSINESS_RULE (422)  UNAUTHORIZED (401)  FORBIDDEN (403)
     NOT_FOUND (404)  METHOD_NOT_ALLOWED (405)  CONFLICT (409)
-    SERVER_BUSY (503, new)  INTERNAL_ERROR (500)
+    SERVER_BUSY (503, Phase 1)  INTERNAL_ERROR (500)
+    Phase 5, all 409, so the app can show the right message without parsing text:
+    SOLD_OUT  ALREADY_REGISTERED  REGISTRATION_CLOSED
 """
 
 import logging
@@ -86,6 +88,24 @@ class ConflictError(AppError):
 
     status_code = status.HTTP_409_CONFLICT
     code = "CONFLICT"
+
+
+class SoldOutError(ConflictError):
+    """Phase 5: no seat left of this ticket type."""
+
+    code = "SOLD_OUT"
+
+
+class AlreadyRegisteredError(ConflictError):
+    """Phase 5: the user already holds an active ticket for this event."""
+
+    code = "ALREADY_REGISTERED"
+
+
+class RegistrationClosedError(ConflictError):
+    """Phase 5: the event has started (or ended): no more bookings or cancellations."""
+
+    code = "REGISTRATION_CLOSED"
 
 
 # Codes for errors raised by FastAPI / Starlette themselves (unknown URL, wrong method).

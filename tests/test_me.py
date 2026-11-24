@@ -138,5 +138,5 @@ async def test_flags_cost_one_query_per_page_not_per_event(attendee_client, make
         await attendee_client.put(f"{SAVED}/{event.id}")
     with_eight = await queries_for_list()
 
-    # user (auth) + events JOIN organizers + ticket types + saved flags
-    assert with_one == with_eight == 4
+    # user (auth) + events JOIN organizers + ticket types + saved flags + rsvped flags (Phase 5)
+    assert with_one == with_eight == 5

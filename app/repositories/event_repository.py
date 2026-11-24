@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.core.cursor import decode_cursor
-from app.models import Event, EventStatus, PriceType, SavedEvent, ScheduleSession, TicketType
+from app.models import Event, EventStatus, PriceType, SavedEvent, ScheduleSession, Ticket, TicketStatus, TicketType
 from app.schemas import EventFilters
 
 # The text-search configuration: English stemming ("workshops" -> "workshop")
@@ -60,6 +60,7 @@ class EventRepository:
         now: datetime,
         organizer_id: uuid.UUID | None,
         saved_by: uuid.UUID | None,
+        user_id: uuid.UUID | None = None,
     ) -> Select:
         """The WHERE part. Builds a statement object only (no database work, plain `def`)."""
         statement = select(Event).where(Event.status == EventStatus.PUBLISHED)
@@ -72,6 +73,16 @@ class EventRepository:
         if saved_by is not None:
             saved_ids = select(SavedEvent.event_id).where(SavedEvent.user_id == saved_by)
             statement = statement.where(Event.id.in_(saved_ids))
+        if filters.rsvped is not None and user_id is not None:
+            # Phase 5: events I hold an ACTIVE ticket for (or the opposite).
+            my_events = select(Ticket.event_id).where(
+                Ticket.user_id == user_id,
+                Ticket.status.in_((TicketStatus.REGISTERED, TicketStatus.CHECKED_IN)),
+            )
+            if filters.rsvped:
+                statement = statement.where(Event.id.in_(my_events))
+            else:
+                statement = statement.where(Event.id.not_in(my_events))
         if filters.q is not None:
             statement = statement.where(search_condition(filters.q))
         if filters.category is not None:
@@ -102,13 +113,14 @@ class EventRepository:
         now: datetime,
         organizer_id: uuid.UUID | None = None,
         saved_by: uuid.UUID | None = None,
+        user_id: uuid.UUID | None = None,
     ) -> list[Event]:
         """
         Up to `limit + 1` events AFTER the cursor. The service shows `limit` of
         them; the extra one only answers "is there a next page?". That's
         cheaper than a COUNT(*) over every match.
         """
-        statement = self._published_events(filters, now, organizer_id, saved_by)
+        statement = self._published_events(filters, now, organizer_id, saved_by, user_id)
         if filters.cursor is not None:
             cursor_starts_at, cursor_id = decode_cursor(filters.cursor)
             # A ROW comparison: (a, b) > (x, y) means a > x, or a = x and b > y.

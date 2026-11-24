@@ -105,7 +105,10 @@ async def clean_tables():
     """After EVERY test: remove all rows."""
     yield
     async with test_engine.begin() as connection:
-        await connection.execute(text("TRUNCATE users, refresh_tokens, organizers, events, ticket_types, schedule_sessions CASCADE"))
+        await connection.execute(text(
+                "TRUNCATE users, refresh_tokens, organizers, events, ticket_types, schedule_sessions, "
+                "saved_events, session_bookmarks, tickets, idempotency_keys CASCADE"
+            ))
 
 
 async def override_get_db():

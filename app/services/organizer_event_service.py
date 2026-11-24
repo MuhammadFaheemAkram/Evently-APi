@@ -27,14 +27,25 @@ requests on the same event take turns (see the repository).
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
-from app.models import Event, EventStatus, LocationType, Organizer, ScheduleSession, TicketKind, TicketType
-from app.repositories import OrganizerEventRepository
+from app.models import (
+    Event,
+    EventStatus,
+    LocationType,
+    Organizer,
+    ScheduleSession,
+    TicketKind,
+    TicketStatus,
+    TicketType,
+)
+from app.repositories import OrganizerEventRepository, TicketRepository
 from app.schemas import (
+    AttendeeResponse,
+    CheckInResponse,
     EventCreate,
     EventUpdate,
     OrganizerEventResponse,
@@ -59,6 +70,9 @@ REFUSAL_MESSAGES = {
     "cancel": "Only a published event can be cancelled (delete a draft instead).",
     "delete": "Only a draft can be deleted. Cancel a published event instead.",
 }
+
+# Phase 5: the door opens this long before the event starts.
+CHECK_IN_OPENS_BEFORE = timedelta(hours=2)
 
 # PATCH: fields that may be cleared with an explicit null (all optional columns).
 CLEARABLE_EVENT_FIELDS = {"venue_name", "address", "city", "meeting_url", "banner_url"}
@@ -175,6 +189,7 @@ class OrganizerEventService:
         self.db = db
         self.organizer = organizer
         self.events = OrganizerEventRepository(db)
+        self.tickets = TicketRepository(db)
 
     # ------------------------------------------------------------ loading
 
@@ -298,6 +313,63 @@ class OrganizerEventService:
         self._check_allowed("delete", event)
         await self.events.delete(event)  # ticket types and sessions go too (CASCADE)
         await self.db.commit()
+
+    # ------------------------------------------------- attendees (Phase 5)
+
+    async def list_attendees(self, event_id: uuid.UUID) -> list[AttendeeResponse]:
+        event = await self._load(event_id)  # 404 unless it's MY event
+        tickets = await self.tickets.list_for_event(event.id)
+        results = []
+        for ticket in tickets:
+            results.append(
+                AttendeeResponse(
+                    ticket_id=ticket.id,
+                    attendee_name=ticket.user.full_name,
+                    attendee_email=ticket.user.email,
+                    ticket_kind=ticket.ticket_type.kind,
+                    status=ticket.status,
+                    attendee_note=ticket.attendee_note,
+                    registered_at=ticket.created_at,
+                    checked_in_at=ticket.checked_in_at,
+                )
+            )
+        return results
+
+    async def check_in(self, code: str) -> CheckInResponse:
+        """
+        Scan a ticket at the door. IDEMPOTENT: scanning the same code again
+        answers 200 with alreadyCheckedIn=true (scanners retry; people scan
+        twice). A code for ANOTHER organizer's event is 404, as if unknown.
+        """
+        now = datetime.now(UTC)
+        ticket = await self.tickets.get_by_code_for_organizer(code, self.organizer.id)
+        if ticket is None:
+            raise NotFoundError("No ticket with this code for your events.")
+        event = ticket.event
+        if ticket.status == TicketStatus.CANCELLED:
+            raise ConflictError("This ticket was cancelled.")
+        if event.status != EventStatus.PUBLISHED:
+            raise ConflictError("This event was cancelled.")
+
+        already = ticket.status == TicketStatus.CHECKED_IN
+        if not already:
+            if now < event.starts_at - CHECK_IN_OPENS_BEFORE:
+                raise ConflictError("Check-in opens 2 hours before the event starts.")
+            if now >= event.ends_at:
+                raise ConflictError("This event is over.")
+            ticket.status = TicketStatus.CHECKED_IN
+            ticket.checked_in_at = now
+            await self.db.commit()
+
+        return CheckInResponse(
+            ticket_id=ticket.id,
+            event_title=event.title,
+            attendee_name=ticket.user.full_name,
+            ticket_kind=ticket.ticket_type.kind,
+            status=ticket.status,
+            checked_in_at=ticket.checked_in_at,
+            already_checked_in=already,
+        )
 
     # ------------------------------------------------------- ticket types
 

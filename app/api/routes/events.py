@@ -24,10 +24,23 @@ CACHING NOTE: a response now depends on WHO asks, so a shared HTTP cache
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Header, Query, status
+from fastapi.responses import JSONResponse
 
-from app.api.deps import EventServiceDep
-from app.schemas import EventDetailResponse, EventFilters, EventPage, ScheduleSessionResponse
+from app.api.deps import BookingServiceDep, EventServiceDep
+from app.schemas import EventDetailResponse, EventFilters, EventPage, RsvpCreate, ScheduleSessionResponse, TicketResponse
+
+# A client-chosen id for one booking attempt (a UUID). Letters, digits, - and _ only.
+IdempotencyKeyHeader = Annotated[
+    str | None,
+    Header(
+        alias="Idempotency-Key",
+        min_length=8,
+        max_length=100,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description="Send a new UUID per booking, and the SAME one when retrying it.",
+    ),
+]
 
 router = APIRouter(prefix="/events", tags=["Events"])
 
@@ -56,3 +69,36 @@ async def get_event(event_id: uuid.UUID, service: EventServiceDep):
 async def list_sessions(event_id: uuid.UUID, service: EventServiceDep):
     """The event's agenda in time order."""
     return await service.list_sessions(event_id)
+
+
+@router.post(
+    "/{event_id}/rsvp",
+    response_model=TicketResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={409: {"description": "SOLD_OUT, ALREADY_REGISTERED or REGISTRATION_CLOSED"}},
+)
+async def rsvp(
+    event_id: uuid.UUID,
+    body: RsvpCreate,
+    service: BookingServiceDep,
+    idempotency_key: IdempotencyKeyHeader = None,
+):
+    """
+    PHASE 5: book a seat (login required). Returns the ticket, with its QR `code`.
+
+    **Idempotency-Key** (header, recommended): if the app retries with the same
+    key, it gets the SAME 201 response back (header `Idempotent-Replayed: true`)
+    instead of a second booking. The same key with a different body is a 422.
+
+    **409** with `code`: `SOLD_OUT` · `ALREADY_REGISTERED` · `REGISTRATION_CLOSED`.
+    """
+    outcome = await service.rsvp(event_id, body, idempotency_key)
+    if outcome.replayed_body is not None:
+        # The stored JSON exactly as first sent, not rebuilt from today's data:
+        # a replay must be indistinguishable from the original answer.
+        return JSONResponse(
+            status_code=outcome.replayed_status,
+            content=outcome.replayed_body,
+            headers={"Idempotent-Replayed": "true"},
+        )
+    return outcome.ticket

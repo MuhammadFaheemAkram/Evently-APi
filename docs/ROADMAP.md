@@ -7,7 +7,7 @@ Each phase ends with:
 - an updated README and LEARNING_NOTES;
 - a review, then a commit.
 
-**Status:** Phases 1–4 done (Phase 4 awaiting review). See `docs/PHASE_N_SUMMARY.md`.
+**Status:** Phases 1–5 done (Phase 5 awaiting review). See `docs/PHASE_N_SUMMARY.md`.
 
 ## Why Evently, and Why Async
 
@@ -137,8 +137,8 @@ Auth (as SpendWise)
 | 1 | **Async foundation** + organizers and events (read) | Event loop; `create_async_engine` + asyncpg; `AsyncSession`, `expire_on_commit=False`; async Alembic; async tests; **the sync-vs-async lab** (measured); pool sizing when threads are no longer the limit; error format and request IDs carried over from SpendWise | ✅ Done |
 | 2 | Users, roles and auth | Porting JWT + refresh tokens to async; **CPU work off the event loop** (Argon2 in `asyncio.to_thread` + a `Semaphore`, measured); roles and a `require_role` dependency; organizer accounts | ✅ Done |
 | 3 | Organizer event management | Draft → published → cancelled state machine; ticket types and sessions; ownership by role; **no lazy loading in async** (`MissingGreenlet`, `selectinload`, `lazy="raise"`); N+1 queries (counted in a test); check-then-act races and `FOR UPDATE` | ✅ Done |
-| 4 | Discovery | Full-text search (`tsvector`, GIN); filters; **cursor pagination**; featured/upcoming; saved events and bookmarks; per-user flags on shared content; denormalized search document; measured with EXPLAIN ANALYZE | ✅ Done (review) |
-| 5 | RSVP and tickets | **Overselling under concurrency**: conditional `UPDATE … WHERE sold < capacity` vs `SELECT … FOR UPDATE`, proved by a test firing 100 bookings at 10 seats with `asyncio.gather`; transactions in async; **idempotency keys** for mobile retries; partial unique index; cancel releases the seat; ticket codes and an idempotent check-in | |
+| 4 | Discovery | Full-text search (`tsvector`, GIN); filters; **cursor pagination**; featured/upcoming; saved events and bookmarks; per-user flags on shared content; denormalized search document; measured with EXPLAIN ANALYZE | ✅ Done |
+| 5 | RSVP and tickets | **Overselling under concurrency**: conditional `UPDATE … WHERE sold < capacity` vs `SELECT … FOR UPDATE`, proved by a test firing 100 bookings at 10 seats with `asyncio.gather`; transactions in async; **idempotency keys** for mobile retries; partial unique index; cancel releases the seat; ticket codes and an idempotent check-in; load-tested over HTTP | ✅ Done (review) |
 | 6 | Notifications and background work | **Outbox pattern** (written in the same transaction as the RSVP); an async worker (SKIP LOCKED again); **fan-out**: sending to many phones at once with `TaskGroup` + `Semaphore` + timeouts + retries with backoff, against a fake push service; reminders N minutes before; "event cancelled" to all ticket holders; graceful shutdown and task cancellation | |
 | 7 | Real-time and production | **Server-Sent Events** (live seats left) vs polling vs WebSockets; detecting disconnects; rate limiting on login/RSVP; settings; a load test of booking; Docker with several Uvicorn workers | |
 | 8 | Android integration (on the app's `feature/api-binding` branch) | As SpendWise 8A/8B: replace the fake APIs with Retrofit, auth, Room as a cache; live seats in the app; probably split into 8A + 8B again | |
@@ -171,3 +171,10 @@ Auth (as SpendWise)
 - `events.organizer_name` (a denormalized copy) was added so the search document can include the organizer.
 - `isRsvped` and the RSVP-status filter move to Phase 5, which creates tickets.
 - The planned parallel-queries lab was not built; Phase 4 instead proves the rule behind it (one AsyncSession refuses concurrent queries).
+
+### Adjustments made during Phase 5
+
+- `isRsvped` and the `rsvped` filter (deferred from Phase 4) are done.
+- The RSVP path is `POST /events/{id}/rsvp`; cancelling is `POST /me/tickets/{id}/cancel` (a state change, kept as an action like Phase 3's).
+- New 409 codes: `SOLD_OUT`, `ALREADY_REGISTERED`, `REGISTRATION_CLOSED`.
+- The measured throughput limit (one CPU core per Uvicorn process) makes several workers a Phase 7 item.

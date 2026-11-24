@@ -18,9 +18,9 @@ from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cursor import encode_cursor
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, UnauthorizedError
 from app.models import Event, Organizer, PriceType, User
-from app.repositories import EventRepository, OrganizerRepository, UserStateRepository
+from app.repositories import EventRepository, OrganizerRepository, TicketRepository, UserStateRepository
 from app.schemas import (
     EventDetailResponse,
     EventFilters,
@@ -55,7 +55,7 @@ def seats_left_of(event: Event) -> int:
     return total
 
 
-def to_event_summary(event: Event, is_saved: bool = False) -> EventSummaryResponse:
+def to_event_summary(event: Event, is_saved: bool = False, is_rsvped: bool = False) -> EventSummaryResponse:
     """
     Build the card by hand, because several fields are calculated. Reads
     event.organizer and event.ticket_types: if the repository forgot to load
@@ -77,6 +77,7 @@ def to_event_summary(event: Event, is_saved: bool = False) -> EventSummaryRespon
         attendee_count=attendee_count_of(event),
         seats_left=seats_left_of(event),
         is_saved=is_saved,
+        is_rsvped=is_rsvped,
     )
 
 
@@ -96,14 +97,18 @@ class EventService:
         self.events = EventRepository(db)
         self.organizers = OrganizerRepository(db)
         self.user_state = UserStateRepository(db)
+        self.tickets = TicketRepository(db)
 
-    async def _saved_ids(self, events: list[Event]) -> set[uuid.UUID]:
+    async def _flags(self, events: list[Event]) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+        """(saved ids, rsvped ids) for a page: two queries per page, none when anonymous."""
         if self.user is None:
-            return set()  # anonymous: no query at all
+            return set(), set()
         event_ids = []
         for event in events:
             event_ids.append(event.id)
-        return await self.user_state.saved_event_ids(self.user.id, event_ids)
+        saved = await self.user_state.saved_event_ids(self.user.id, event_ids)
+        rsvped = await self.tickets.rsvped_event_ids(self.user.id, event_ids)
+        return saved, rsvped
 
     async def list_events(
         self,
@@ -111,7 +116,10 @@ class EventService:
         organizer_id: uuid.UUID | None = None,
         saved_by: uuid.UUID | None = None,
     ) -> EventPage:
-        rows = await self.events.list_published(filters, datetime.now(UTC), organizer_id, saved_by)
+        if filters.rsvped is not None and self.user is None:
+            raise UnauthorizedError("Log in to filter by your RSVPs.")
+        user_id = self.user.id if self.user is not None else None
+        rows = await self.events.list_published(filters, datetime.now(UTC), organizer_id, saved_by, user_id)
 
         # The repository fetched limit + 1 rows: the extra one only proves a next page exists.
         has_more = len(rows) > filters.limit
@@ -121,10 +129,10 @@ class EventService:
             last = page[-1]
             next_cursor = encode_cursor(last.starts_at, last.id)
 
-        saved_ids = await self._saved_ids(page)
+        saved_ids, rsvped_ids = await self._flags(page)
         items = []
         for event in page:
-            items.append(to_event_summary(event, is_saved=event.id in saved_ids))
+            items.append(to_event_summary(event, is_saved=event.id in saved_ids, is_rsvped=event.id in rsvped_ids))
         return EventPage(items=items, next_cursor=next_cursor, limit=filters.limit)
 
     async def get_event(self, event_id: uuid.UUID) -> EventDetailResponse:
@@ -134,13 +142,13 @@ class EventService:
 
         # Further queries AFTER the first finished: same session, so never in parallel.
         upcoming = await self.organizers.count_upcoming_events(event.organizer_id, datetime.now(UTC))
-        saved_ids = await self._saved_ids([event])
+        saved_ids, rsvped_ids = await self._flags([event])
 
         ticket_types = []
         for ticket_type in event.ticket_types:
             ticket_types.append(TicketTypeResponse.model_validate(ticket_type))
 
-        summary = to_event_summary(event, is_saved=event.id in saved_ids)
+        summary = to_event_summary(event, is_saved=event.id in saved_ids, is_rsvped=event.id in rsvped_ids)
         return EventDetailResponse(
             **summary.model_dump(exclude={"organizer"}),
             organizer=to_organizer_response(event.organizer, upcoming),

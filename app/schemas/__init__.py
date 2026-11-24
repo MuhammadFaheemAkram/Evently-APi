@@ -21,6 +21,15 @@ from app.schemas.event import (
     TicketTypeResponse,
 )
 from app.schemas.health import HealthResponse
+from app.schemas.ticket import (
+    AttendeeResponse,
+    CheckInRequest,
+    CheckInResponse,
+    RsvpCreate,
+    TicketEventInfo,
+    TicketResponse,
+    TicketTypeInfo,
+)
 from app.schemas.organizer_event import (
     EventCancel,
     EventCreate,
@@ -36,6 +45,13 @@ from app.schemas.organizer_event import (
 )
 
 __all__ = [
+    "AttendeeResponse",
+    "CheckInRequest",
+    "CheckInResponse",
+    "RsvpCreate",
+    "TicketEventInfo",
+    "TicketResponse",
+    "TicketTypeInfo",
     "BookmarkedSessionResponse",
     "EventCancel",
     "EventCreate",

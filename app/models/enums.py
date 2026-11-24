@@ -72,6 +72,22 @@ class TicketKind(StrEnum):
     WORKSHOP_PASS = "WORKSHOP_PASS"
 
 
+class TicketStatus(StrEnum):
+    """
+    A ticket's life (Phase 5):
+
+        REGISTERED ──check in at the door──> CHECKED_IN
+            │
+            └──cancel (before the event starts)──> CANCELLED   (the seat goes back on sale)
+
+    The app's RsvpStatus (REGISTERED / CANCELLED) plus CHECKED_IN for the door.
+    """
+
+    REGISTERED = "REGISTERED"
+    CHECKED_IN = "CHECKED_IN"
+    CANCELLED = "CANCELLED"
+
+
 class PriceType(StrEnum):
     """
     NOT stored: calculated from an event's ticket types (FREE if every ticket

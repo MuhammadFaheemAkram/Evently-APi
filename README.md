@@ -15,7 +15,8 @@ This is the third backend in the learning path:
 | 2 | Users, roles (attendee / organizer / admin), async auth, password hashing off the loop | ✅ Done ([summary](docs/PHASE_2_SUMMARY.md)) |
 | 3 | Organizer event management: drafts, publish checklist, cancel, ticket types, agenda | ✅ Done ([summary](docs/PHASE_3_SUMMARY.md)) |
 | 4 | Discovery: full-text search, cursor paging, filters, saved events, bookmarks | ✅ Done ([summary](docs/PHASE_4_SUMMARY.md)) |
-| 5–8 | RSVP/tickets, notifications, real-time, Android | [Roadmap](docs/ROADMAP.md) |
+| 5 | RSVP and tickets: no overselling, idempotency keys, cancel, check-in | ✅ Done ([summary](docs/PHASE_5_SUMMARY.md)) |
+| 6–8 | Notifications, real-time, Android | [Roadmap](docs/ROADMAP.md) |
 
 Start reading with [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md): sync vs async in detail, with the lab's measured numbers.
 
@@ -37,7 +38,7 @@ evently-api/
 ├── app/
 │   ├── main.py                 ← app, lifespan, routers (lab only when LAB_ENABLED)
 │   ├── core/                   ← config, ASYNC database, errors (+503), logging, middleware
-│   ├── models/                 ← users, refresh_tokens, organizers, events, ticket_types, schedule_sessions
+│   ├── models/                 ← users, organizers, events, ticket_types, sessions, tickets, saved/bookmarks, keys
 │   ├── schemas/                ← JSON shapes (camelCase)
 │   ├── repositories/           ← async queries (joinedload / selectinload)
 │   ├── services/               ← async business logic + response building
@@ -47,8 +48,9 @@ evently-api/
 │   ├── seed_demo_data.py       ← the Android app's demo events + demo logins
 │   ├── create_admin.py         ← the ONLY way to create an admin
 │   ├── explain_search.py       ← EXPLAIN ANALYZE on 50,000 fake events (rolled back)
+│   ├── booking_load_test.py    ← N users book one event at once over HTTP (cleans up)
 │   └── lab_load_test.py        ← the sync-vs-async measurements
-├── tests/                      ← async tests (92)
+├── tests/                      ← async tests (113)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 
@@ -103,6 +105,7 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgre
 | Re-seed the demo data | `python -m scripts.seed_demo_data --reset` |
 | Create an admin | `python -m scripts.create_admin --email you@example.com --name "You"` |
 | Measure the search and paging indexes | `python -m scripts.explain_search` |
+| Booking load test (server running) | `python -m scripts.booking_load_test --users 1000 --seats 100` |
 | The sync-vs-async lab | `uvicorn app.main:app --port 8002`, then `python -m scripts.lab_load_test` |
 | New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types) |
 | Apply migrations | `alembic upgrade head` |

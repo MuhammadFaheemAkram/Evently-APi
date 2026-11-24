@@ -10,6 +10,7 @@ Events
     DELETE /organizer/events/{id}            drafts only                            -> 204
     POST   /organizer/events/{id}/publish    DRAFT -> PUBLISHED (422 lists everything missing)
     POST   /organizer/events/{id}/cancel     PUBLISHED -> CANCELLED, with a reason
+    GET    /organizer/events/{id}/attendees  Phase 5: who holds tickets (incl. cancelled, checked in)
 
 Ticket types and sessions (children of one event)
     POST   /organizer/events/{id}/ticket-types               -> 201
@@ -33,6 +34,7 @@ from fastapi import APIRouter, status
 from app.api.deps import OrganizerEventServiceDep
 from app.models import EventStatus
 from app.schemas import (
+    AttendeeResponse,
     EventCancel,
     EventCreate,
     EventUpdate,
@@ -94,6 +96,12 @@ async def publish_event(event_id: uuid.UUID, service: OrganizerEventServiceDep):
 async def cancel_event(event_id: uuid.UUID, body: EventCancel, service: OrganizerEventServiceDep):
     """PUBLISHED -> CANCELLED. The `reason` is kept for ticket holders. **409** from any other state."""
     return await service.cancel(event_id, body.reason)
+
+
+@router.get("/{event_id}/attendees", response_model=list[AttendeeResponse])
+async def list_attendees(event_id: uuid.UUID, service: OrganizerEventServiceDep):
+    """Everyone with a ticket, in booking order (cancelled and checked-in ones too)."""
+    return await service.list_attendees(event_id)
 
 
 # ----------------------------------------------------------- ticket types

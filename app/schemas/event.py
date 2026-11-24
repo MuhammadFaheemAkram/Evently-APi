@@ -70,9 +70,10 @@ class EventSummaryResponse(CamelModel):
     price_type: PriceType
     attendee_count: int
     seats_left: int
-    # PHASE 4: PER-USER. True only if the LOGGED-IN user saved this event;
-    # always false for anonymous requests. (isRsvped joins it in Phase 5.)
+    # PHASE 4/5: PER-USER. True only for the LOGGED-IN user; always false for
+    # anonymous requests. isRsvped = holds an ACTIVE ticket (registered or checked in).
     is_saved: bool = False
+    is_rsvped: bool = False
 
 
 class EventDetailResponse(EventSummaryResponse):
@@ -148,6 +149,10 @@ class EventFilters(CamelModel):
     starts_from: AwareDatetime | None = Field(default=None, alias="from", description="Events starting at or after this moment.")
     starts_before: AwareDatetime | None = Field(default=None, alias="to", description="Events starting before this moment.")
     price: PriceType | None = Field(default=None, description="FREE = no paid tickets; PAID = at least one.")
+    rsvped: bool | None = Field(
+        default=None,
+        description="Phase 5, needs login: true = only events I hold a ticket for; false = only the others.",
+    )
     location: LocationType | None = Field(default=None, description="ONLINE, OFFLINE or HYBRID.")
     include_past: bool = Field(default=False, description="By default, events that have already ended are hidden.")
     limit: int = Field(default=20, ge=1, le=100)

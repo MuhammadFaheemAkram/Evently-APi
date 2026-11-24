@@ -503,3 +503,72 @@ Met for real: a test sent two queries on one `AsyncSession`. SQLAlchemy refused 
 - **Small tables lie:** with 10 rows PostgreSQL reads the table directly, and that's faster. Test indexes on realistic amounts of data.
 - **`scripts/explain_search.py`:** inserts 50,000+ rows in a transaction, `ANALYZE`, `EXPLAIN (ANALYZE, BUFFERS)`, `ROLLBACK`. Real plans, no leftover data.
 - **To see what the index is worth,** compare with `SET LOCAL enable_indexscan = off` (and `enable_bitmapscan`).
+
+---
+
+## Overselling, Lost Updates and Atomic Updates (Phase 5)
+
+Three ways to take a seat, measured with 20 people racing for 5 seats (`tests/test_booking_strategies.py`):
+
+```python
+# 1. NAIVE: read, decide in Python, write back. ❌
+ticket_type = await session.get(TicketType, id)           # everyone reads sold = 0
+if ticket_type.sold < ticket_type.capacity:
+    ticket_type.sold = ticket_type.sold + 1                # everyone writes sold = 1
+# -> 20 people "got a seat", sold = 1: oversold AND a lost update
+
+# 2. PESSIMISTIC LOCK: the same, after SELECT ... FOR UPDATE. ✅ (others wait for the lock)
+# 3. ATOMIC CONDITIONAL UPDATE: check and take in ONE statement. ✅ (what the app uses)
+UPDATE ticket_types SET sold = sold + 1 WHERE id = :id AND sold < capacity RETURNING id
+```
+
+Why the last one is correct:
+- PostgreSQL updates a row one transaction at a time.
+- Each waiting UPDATE re-checks `sold < capacity` against the row **as it is now**.
+- There's no gap between seeing a free seat and taking it.
+
+**CHECK constraints don't catch lost updates:** the counter never exceeded capacity; it was just wrong. Rule: **compute in SQL** (`sold = sold + 1`), never in Python (`sold = 10`).
+
+Kotlin comparison: `AtomicInteger.compareAndSet` versus `x = x + 1` from two threads.
+
+## Partial Unique Indexes as Business Rules (Phase 5)
+
+```sql
+CREATE UNIQUE INDEX uq_tickets_one_active_per_user_event
+    ON tickets (user_id, event_id) WHERE status <> 'CANCELLED';
+```
+
+- **"One active ticket per event"**, but you may book again after cancelling. A plain UNIQUE would forbid that.
+- **The service checks first, for a friendly 409.** The index is the real guard: two taps at once both pass the check, and the second INSERT fails.
+- **On `IntegrityError`, roll back the whole transaction,** including the seat that request already took. Proven: `sold` ended at 1, not 2.
+
+## Idempotency Keys (Phase 5)
+
+Mobile networks drop responses. The app sent "book", the server booked, and the answer never arrived. Should the app retry?
+
+1. The app makes a UUID per booking **attempt** and sends it as `Idempotency-Key`, the **same** one on every retry.
+2. The server's **first** statement is `INSERT INTO idempotency_keys ... ON CONFLICT DO NOTHING RETURNING key`:
+   - inserted → do the work, store the response **in the same transaction**, commit;
+   - conflict → `SELECT` the stored response and return it (`Idempotent-Replayed: true`).
+3. **Two retries at the same moment:** the second INSERT **waits** for the first transaction. If it committed, the second replays; if it rolled back, the second does the work.
+4. **Only successes are stored.** A failure (SOLD_OUT) rolls the key back too, so a retry really tries again. It had no side effects, so that's safe.
+5. **The same key with a different body → 422.** That's a client bug, not a retry.
+
+Keys are per user (`PRIMARY KEY (user_id, key)`). Delete old ones after a day or so.
+
+## Idempotent Actions Without Keys (Phase 5)
+
+Some actions are naturally safe to repeat, if you design them so:
+- **Cancel a ticket:** lock the row. If it's already CANCELLED, return it unchanged. Never release the seat twice.
+- **Check in:** a second scan → 200 + `alreadyCheckedIn: true`, keeping the first scan's time.
+- **PUT / DELETE saved events (Phase 4):** `ON CONFLICT DO NOTHING` and deleting 0 rows.
+
+## Load Testing Honestly (Phase 5)
+
+1. **Check the client first.**
+   - One Python httpx process topped out at ~80–380 requests/s. ApacheBench (C) got 2,375/s from `/health`.
+   - Use `ab` / `wrk`, or spread a Python client over several **processes**.
+   - If adding client processes stops helping, the server is the limit.
+2. **Measure CPU seconds, not snapshots.** Read `ps -o time=` before and after and divide by the run's length. Here: 9.8 CPU-s in 11.1 s ≈ one core busy. One Python process = one core, so scale with worker processes.
+3. **Know the OS limits.** macOS `kern.ipc.somaxconn = 128`: 1,000 new connections at once → "connection refused". Linux servers usually allow 4,096. Load balancers reuse connections.
+4. **Verify correctness, not just speed.** After every run, compare the database's `sold` with `COUNT(tickets)`.

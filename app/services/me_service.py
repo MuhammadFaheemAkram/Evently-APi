@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
 from app.models import User
-from app.repositories import EventRepository, UserStateRepository
-from app.schemas import BookmarkedSessionResponse, EventFilters, EventPage
+from app.repositories import EventRepository, NotificationRepository, UserStateRepository
+from app.schemas import BookmarkedSessionResponse, EventFilters, EventPage, NotificationResponse
 from app.services.event_service import EventService
 
 
@@ -23,6 +23,7 @@ class MeService:
         self.user = user
         self.events = EventRepository(db)
         self.user_state = UserStateRepository(db)
+        self.notifications = NotificationRepository(db)
         self.event_service = EventService(db, user)
 
     async def save_event(self, event_id: uuid.UUID) -> None:
@@ -65,6 +66,23 @@ class MeService:
                     is_bookmarked=True,
                     event_id=event_id,
                     event_title=event_title,
+                )
+            )
+        return results
+
+    async def list_notifications(self, limit: int) -> list[NotificationResponse]:
+        """Phase 6: the inbox: notifications that were actually SENT, newest first."""
+        rows = await self.notifications.list_sent_for_user(self.user.id, limit)
+        results = []
+        for row in rows:
+            results.append(
+                NotificationResponse(
+                    id=row.id,
+                    kind=row.kind,
+                    event_id=row.event_id,
+                    title=row.title,
+                    body=row.body,
+                    sent_at=row.sent_at,
                 )
             )
         return results

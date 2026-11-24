@@ -12,8 +12,10 @@ no seat taken, no ticket, no idempotency key.
     4. claim_seat: the atomic UPDATE ... WHERE sold < capacity (else SOLD_OUT)
     5. INSERT the ticket: the partial unique index is the real guard against
        a double booking that slipped past step 3 (two taps at once)
-    6. store the response under the idempotency key
-    7. COMMIT: the seat, the ticket and the key become real together
+    6. Phase 6: queue the notifications (OUTBOX rows, no network here):
+       "RSVP confirmed" now, and a reminder before the event starts
+    7. store the response under the idempotency key
+    8. COMMIT: the seat, the ticket, the notifications and the key become real together
 
 Payment is out of scope: a "paid" ticket is a reservation at that price.
 """
@@ -22,12 +24,13 @@ import hashlib
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import (
     AlreadyRegisteredError,
     BusinessRuleError,
@@ -36,8 +39,8 @@ from app.core.exceptions import (
     RegistrationClosedError,
     SoldOutError,
 )
-from app.models import EventStatus, Ticket, TicketStatus, User
-from app.repositories import EventRepository, TicketRepository
+from app.models import EventStatus, NotificationKind, Ticket, TicketStatus, User
+from app.repositories import EventRepository, NotificationRepository, TicketRepository
 from app.schemas import RsvpCreate, TicketEventInfo, TicketResponse, TicketTypeInfo
 
 
@@ -81,6 +84,7 @@ class BookingService:
         self.user = user
         self.events = EventRepository(db)
         self.tickets = TicketRepository(db)
+        self.notifications = NotificationRepository(db)
 
     async def rsvp(self, event_id: uuid.UUID, data: RsvpCreate, idempotency_key: str | None) -> RsvpOutcome:
         # 0. Idempotency: have we seen this exact request before?
@@ -141,12 +145,22 @@ class BookingService:
         ticket.ticket_type = ticket_type
         response = to_ticket_response(ticket)
 
-        # 6. Remember the answer for retries, in the same transaction.
+        # 6. Phase 6: the outbox. Rows, not pushes: the worker sends them after COMMIT.
+        await self.notifications.enqueue(
+            self.user.id, NotificationKind.RSVP_CONFIRMED, event.id, ticket.id, f"confirmed:{ticket.id}", now
+        )
+        remind_at = event.starts_at - timedelta(minutes=settings.reminder_minutes_before)
+        if remind_at > now:  # booked less than an hour before the start: no reminder needed
+            await self.notifications.enqueue(
+                self.user.id, NotificationKind.EVENT_REMINDER, event.id, ticket.id, f"reminder:{ticket.id}", remind_at
+            )
+
+        # 7. Remember the answer for retries, in the same transaction.
         if idempotency_key is not None:
             body = response.model_dump(mode="json", by_alias=True)
             await self.tickets.store_response(self.user.id, idempotency_key, 201, body)
 
-        # 7. Seat + ticket + key, all or nothing.
+        # 8. Seat + ticket + notifications + key, all or nothing.
         await self.db.commit()
         return RsvpOutcome(ticket=response)
 

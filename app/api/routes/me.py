@@ -13,6 +13,9 @@ Phase 5:
     GET    /me/tickets/{ticketId}
     POST   /me/tickets/{ticketId}/cancel  gives the seat back; repeating it is harmless
 
+Phase 6:
+    GET    /me/notifications              what was sent to me (the inbox), newest first
+
 WHY PUT AND DELETE, NOT POST
 "Saved" is a yes/no STATE of (me, event). PUT means "make it so", and doing it
 twice leaves the same state: IDEMPOTENT. A POST would mean "create another
@@ -27,7 +30,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import BookingServiceDep, MeServiceDep
-from app.schemas import BookmarkedSessionResponse, EventFilters, EventPage, TicketResponse
+from app.schemas import BookmarkedSessionResponse, EventFilters, EventPage, NotificationResponse, TicketResponse
 
 router = APIRouter(prefix="/me", tags=["Me: saved events, bookmarks, tickets"])
 
@@ -87,3 +90,12 @@ async def cancel_my_ticket(ticket_id: uuid.UUID, service: BookingServiceDep):
     **409** checked in, or `REGISTRATION_CLOSED` once the event has started.
     """
     return await service.cancel_ticket(ticket_id)
+
+
+# ------------------------------------------------------- notifications (Phase 6)
+
+
+@router.get("/notifications", response_model=list[NotificationResponse])
+async def list_my_notifications(service: MeServiceDep, limit: int = Query(default=50, ge=1, le=200)):
+    """Notifications that were SENT to me (confirmations, reminders, cancellations), newest first."""
+    return await service.list_notifications(limit)

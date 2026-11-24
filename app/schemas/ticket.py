@@ -11,7 +11,7 @@ from typing import Annotated
 
 from pydantic import ConfigDict, StringConstraints
 
-from app.models import EventStatus, LocationType, TicketKind, TicketStatus
+from app.models import EventStatus, LocationType, NotificationKind, TicketKind, TicketStatus
 from app.schemas.common import CamelModel, Money
 
 
@@ -59,6 +59,17 @@ class TicketResponse(CamelModel):
     # The online link, ONLY for an active ticket of a published event:
     # the reason it was never in the public responses.
     meeting_url: str | None
+
+
+class NotificationResponse(CamelModel):
+    """Phase 6: one entry of GET /me/notifications (what was actually sent)."""
+
+    id: uuid.UUID
+    kind: NotificationKind
+    event_id: uuid.UUID
+    title: str
+    body: str
+    sent_at: datetime
 
 
 class CheckInRequest(CamelModel):

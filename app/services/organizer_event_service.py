@@ -42,7 +42,7 @@ from app.models import (
     TicketStatus,
     TicketType,
 )
-from app.repositories import OrganizerEventRepository, TicketRepository
+from app.repositories import NotificationRepository, OrganizerEventRepository, TicketRepository
 from app.schemas import (
     AttendeeResponse,
     CheckInResponse,
@@ -190,6 +190,7 @@ class OrganizerEventService:
         self.organizer = organizer
         self.events = OrganizerEventRepository(db)
         self.tickets = TicketRepository(db)
+        self.notifications = NotificationRepository(db)
 
     # ------------------------------------------------------------ loading
 
@@ -303,8 +304,10 @@ class OrganizerEventService:
         event.status = EventStatus.CANCELLED
         event.cancelled_at = now
         event.cancellation_reason = reason
-        # Phase 6: the outbox gets an "event cancelled" message for every
-        # ticket holder IN THIS SAME TRANSACTION.
+        # Phase 6: an "event cancelled" notification for EVERY ticket holder,
+        # queued IN THIS SAME TRANSACTION (one INSERT ... SELECT). If the
+        # commit fails, nobody is told about a cancellation that didn't happen.
+        await self.notifications.enqueue_event_cancelled(event.id)
         await self.db.commit()
         return to_event_response(event)
 

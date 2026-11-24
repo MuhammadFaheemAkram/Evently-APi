@@ -572,3 +572,117 @@ Some actions are naturally safe to repeat, if you design them so:
 2. **Measure CPU seconds, not snapshots.** Read `ps -o time=` before and after and divide by the run's length. Here: 9.8 CPU-s in 11.1 s ≈ one core busy. One Python process = one core, so scale with worker processes.
 3. **Know the OS limits.** macOS `kern.ipc.somaxconn = 128`: 1,000 new connections at once → "connection refused". Linux servers usually allow 4,096. Load balancers reuse connections.
 4. **Verify correctness, not just speed.** After every run, compare the database's `sold` with `COUNT(tickets)`.
+
+---
+
+## The Transactional Outbox (Phase 6)
+
+**The problem:** "Book the seat AND send a push." Two systems, and no transaction covers both:
+
+| Approach | What goes wrong |
+| --- | --- |
+| Send, then commit | The commit fails: a push for a booking that doesn't exist |
+| Commit, then send | The process dies in between: a booking with no push, ever |
+| Send inside the transaction | The request waits on someone else's server while holding a DB connection and the seat's row lock |
+
+**The outbox:**
+- INSERT a `notifications` row in the **same transaction** as the booking. Both exist, or neither.
+- A **worker** sends pending rows later and marks them done.
+- The request never touches the network.
+
+The row stores **what happened** (kind + ids), not the text. The worker re-checks it at send time: a reminder for a cancelled ticket is SKIPPED.
+
+## At-Least-Once Delivery (Phase 6)
+
+**The trap:** the worker crashes after the provider accepted a push but before recording SENT. It will send it again. Exactly-once delivery over a network isn't possible.
+
+**The fix:**
+- **at-least-once** delivery (retries);
+- an **idempotent receiver**: every push carries `Idempotency-Key: <notification id>`, and the provider drops repeats.
+
+It's the same idea as Phase 5's booking keys, with us as the client this time.
+
+## A Job Queue in PostgreSQL: SKIP LOCKED + Leases (Phase 6)
+
+```sql
+UPDATE notifications SET status = 'SENDING', locked_until = now() + interval '60 seconds', attempts = attempts + 1
+WHERE id IN (SELECT id FROM notifications
+             WHERE (status = 'PENDING' AND due_at <= now())
+                OR (status = 'SENDING' AND locked_until < now())
+             ORDER BY due_at LIMIT 50
+             FOR UPDATE SKIP LOCKED)
+RETURNING id;
+```
+
+- **SKIP LOCKED:** concurrent workers get different rows. Measured without it: 100 sends for 60 messages.
+- **Commit the claim at once,** then do the slow work with **no** transaction open.
+- **The lease:** if a worker dies, its rows come back when `locked_until` passes.
+- **Record results only `WHERE status = 'SENDING'`,** so a late worker can't overwrite a row someone else took over.
+
+Alternatives for bigger systems: Redis queues, RabbitMQ, SQS, Kafka. A PostgreSQL queue is simple and transactional with your data, and good for thousands of jobs a second.
+
+## Fan-Out with TaskGroup + Semaphore + timeout (Phase 6)
+
+```python
+slots = asyncio.Semaphore(20)                      # at most 20 in flight
+
+async def send_one(push):
+    async with slots:
+        try:
+            async with asyncio.timeout(5):         # a deadline for the whole call
+                await client.send(push)
+            return push, None
+        except (PushError, TimeoutError) as error:
+            return push, str(error)                # an error is a VALUE, not an exception
+
+async with asyncio.TaskGroup() as group:
+    tasks = [group.create_task(send_one(p)) for p in pushes]
+```
+
+- **Measured:** 100 × 0.1 s took 10.36 s one by one and 0.58 s with 20 in flight (0.16 s with 100). One thread, no extra DB connections.
+- **Why catch inside each task?** In a `TaskGroup`, a task that **raises** cancels all the others: right for all-or-nothing work, wrong when 199 pushes shouldn't die with one.
+- **Why a limit?** To be polite to the provider, stay within the HTTP client's connection pool, and keep memory bounded.
+- **This is the shape of AI workloads too:** summarise 500 documents with an LLM API = fan-out with a limit (the API's rate limit), timeouts and retries.
+
+Kotlin comparison: `coroutineScope { items.map { async { semaphore.withPermit { withTimeout(5_000) { send(it) } } } }.awaitAll() }`.
+
+## Retries: Exponential Backoff + Jitter (Phase 6)
+
+```python
+delay = base * 2 ** (attempt - 1) + random.uniform(0, base)    # 2 s, 4 s, 8 s, 16 s ... + noise
+```
+
+- **Exponential:** a provider that's down gets fewer and fewer requests.
+- **Jitter:** 1,000 messages that failed together don't all retry in the same second (no "thundering herd").
+- **A maximum** (5 attempts) → `FAILED`, kept for a human to look at.
+- **Measured with 30% failures:** 100/100 delivered, 143 requests.
+
+## Background Work and Graceful Shutdown (Phase 6)
+
+| | asyncio task in the API (lifespan) | Separate process (`scripts/run_worker.py`) |
+| --- | --- | --- |
+| Setup | One process | One more process to run |
+| Scaling | With the API | Independently (several workers are fine: SKIP LOCKED) |
+| Risk | Shares the API's event loop and CPU | Isolated |
+
+Graceful shutdown, in order:
+1. **`stop.set()`:** don't start another batch.
+2. **Wait** (with a grace period) for the current batch to be **sent and recorded**.
+3. **Only then** `cancel()`.
+
+What cancelling first does, shown by a test: the batch stays `SENDING` until the lease expires, then gets sent again.
+
+Signals in asyncio:
+- `loop.add_signal_handler(SIGTERM, stop.set)`. The handler only sets the event; the worker notices it between batches.
+- SIGTERM is what Docker and Kubernetes send on stop.
+
+Keep a reference to every `asyncio.create_task(...)`: asyncio holds tasks only weakly.
+
+## Fakes for External Services (Phase 6)
+
+A tiny FastAPI app stands in for the push provider (`app/fakes/push_provider.py`):
+- configurable latency and failure rate;
+- idempotency;
+- counters: requests, duplicates, peak requests in flight.
+
+**Tests** reach it in memory (`httpx.ASGITransport`). **Demos** run it on a port. Better than mocks: the real HTTP client code runs, and the fake behaves like a slow, flaky remote service. The counters made the duplicates measurable.

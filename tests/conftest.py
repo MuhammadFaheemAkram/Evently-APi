@@ -49,7 +49,7 @@ from app.core.config import settings
 settings.lab_enabled = True
 
 from app.core.database import create_db_engine, get_db  # noqa: E402
-from app.core.security import hash_password  # noqa: E402
+from app.core.security import create_access_token, hash_password  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402
     Base,
@@ -107,7 +107,7 @@ async def clean_tables():
     async with test_engine.begin() as connection:
         await connection.execute(text(
                 "TRUNCATE users, refresh_tokens, organizers, events, ticket_types, schedule_sessions, "
-                "saved_events, session_bookmarks, tickets, idempotency_keys CASCADE"
+                "saved_events, session_bookmarks, tickets, idempotency_keys, notifications CASCADE"
             ))
 
 
@@ -149,6 +149,22 @@ async def login(client: AsyncClient, email: str) -> dict:
     response = await client.post("/api/v1/auth/login", data={"username": email, "password": TEST_PASSWORD})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+async def make_users(count: int, prefix: str = "fan") -> list[dict]:
+    """Insert `count` users; return the Authorization header for each."""
+    password_hash = await test_password_hash()
+    users = []
+    async with TestSessionLocal() as session:
+        for number in range(count):
+            user = User(email=f"{prefix}{number}@example.com", full_name=f"Fan {number}", hashed_password=password_hash)
+            session.add(user)
+            users.append(user)
+        await session.commit()
+    headers = []
+    for user in users:
+        headers.append({"Authorization": f"Bearer {create_access_token(user.id)}"})
+    return headers
 
 
 def bearer(tokens: dict) -> dict:

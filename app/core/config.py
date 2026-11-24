@@ -54,6 +54,25 @@ class Settings(BaseSettings):
     # Only used by scripts/seed_demo_data.py for the demo logins.
     demo_user_password: str | None = None
 
+    # --- Notifications (Phase 6) -------------------------------------------
+    # Run the outbox worker inside the API process (an asyncio task started in
+    # the lifespan). Off = run `python -m scripts.run_worker` separately.
+    notification_worker_enabled: bool = False
+    notification_poll_seconds: float = Field(default=2.0, gt=0)
+    notification_batch_size: int = Field(default=50, ge=1, le=500)
+    # How many pushes may be IN FLIGHT at once (the fan-out limit).
+    notification_concurrency: int = Field(default=20, ge=1)
+    # How long a claimed row belongs to one worker before another may take it over.
+    notification_lease_seconds: float = Field(default=60, gt=0)
+    notification_max_attempts: int = Field(default=5, ge=1)
+    # Backoff after a failed push: base x 2^(attempt - 1), plus random jitter.
+    notification_retry_base_seconds: float = Field(default=2.0, gt=0)
+    # Reminders go out this long before an event starts.
+    reminder_minutes_before: int = Field(default=60, ge=1)
+    # The push provider (a FAKE one in this project: app/fakes/push_provider.py).
+    push_provider_url: str = "http://127.0.0.1:8003"
+    push_timeout_seconds: float = Field(default=5.0, gt=0)
+
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"
     log_json: bool = False

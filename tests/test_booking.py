@@ -14,29 +14,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 
-from app.core.security import create_access_token
 from app.models import EventStatus, LocationType, Organizer, Ticket, TicketKind, TicketStatus, TicketType, User
 from app.repositories import TicketRepository
-from tests.conftest import TestSessionLocal, test_password_hash
+from tests.conftest import TestSessionLocal, make_users
 
 EVENTS = "/api/v1/events"
 TICKETS = "/api/v1/me/tickets"
-
-
-async def make_users(count: int, prefix: str = "fan") -> list[dict]:
-    """Insert `count` users; return the Authorization header for each."""
-    password_hash = await test_password_hash()
-    users = []
-    async with TestSessionLocal() as session:
-        for number in range(count):
-            user = User(email=f"{prefix}{number}@example.com", full_name=f"Fan {number}", hashed_password=password_hash)
-            session.add(user)
-            users.append(user)
-        await session.commit()
-    headers = []
-    for user in users:
-        headers.append({"Authorization": f"Bearer {create_access_token(user.id)}"})
-    return headers
 
 
 async def seats(ticket_type_id) -> tuple[int, int]:

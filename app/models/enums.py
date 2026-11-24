@@ -88,6 +88,35 @@ class TicketStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class NotificationKind(StrEnum):
+    """What happened (Phase 6). The worker turns it into a title and text when it sends."""
+
+    RSVP_CONFIRMED = "RSVP_CONFIRMED"
+    EVENT_REMINDER = "EVENT_REMINDER"
+    EVENT_CANCELLED = "EVENT_CANCELLED"
+
+
+class NotificationStatus(StrEnum):
+    """
+    A notification's life in the OUTBOX (Phase 6):
+
+        PENDING ──worker claims it──> SENDING ──push accepted──> SENT
+           ^                            │
+           └──── retry later ───────────┤ (push failed, attempts left)
+                                        ├──> FAILED   (no attempts left)
+                                        └──> SKIPPED  (no longer true: ticket cancelled, event over)
+
+    A SENDING row whose lease ran out (the worker crashed mid-send) is picked
+    up again by the next worker run.
+    """
+
+    PENDING = "PENDING"
+    SENDING = "SENDING"
+    SENT = "SENT"
+    SKIPPED = "SKIPPED"
+    FAILED = "FAILED"
+
+
 class PriceType(StrEnum):
     """
     NOT stored: calculated from an event's ticket types (FREE if every ticket

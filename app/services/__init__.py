@@ -6,5 +6,6 @@ from app.services.me_service import MeService
 from app.services.notification_worker import NotificationWorker, WorkerSettings
 from app.services.organizer_event_service import OrganizerEventService
 from app.services.organizer_profile_service import OrganizerProfileService
+from app.services.settings_service import SettingsService
 
-__all__ = ["AdminService", "AuthService", "BookingService", "RsvpOutcome", "WorkerSettings", "EventService", "MeService", "NotificationWorker", "OrganizerEventService", "OrganizerProfileService"]
+__all__ = ["AdminService", "AuthService", "BookingService", "RsvpOutcome", "WorkerSettings", "EventService", "MeService", "NotificationWorker", "OrganizerEventService", "OrganizerProfileService", "SettingsService"]

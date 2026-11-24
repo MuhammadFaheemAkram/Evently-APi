@@ -32,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from app.core.live_seats import notify_seats_changed
 from app.models import (
     Event,
     EventStatus,
@@ -308,6 +309,7 @@ class OrganizerEventService:
         # queued IN THIS SAME TRANSACTION (one INSERT ... SELECT). If the
         # commit fails, nobody is told about a cancellation that didn't happen.
         await self.notifications.enqueue_event_cancelled(event.id)
+        await notify_seats_changed(self.db, event.id)  # Phase 7: live viewers see "closed"
         await self.db.commit()
         return to_event_response(event)
 
@@ -391,6 +393,7 @@ class OrganizerEventService:
 
         ticket_type = TicketType(**data.model_dump(), sold=0)
         event.ticket_types.append(ticket_type)  # event_id is filled in at flush
+        await notify_seats_changed(self.db, event.id)  # Phase 7
         await self.db.commit()
         return to_ticket_type_response(ticket_type)
 
@@ -417,6 +420,7 @@ class OrganizerEventService:
                 raise BusinessRuleError("A paid ticket kind needs a price above 0.")
             ticket_type.price = data.price
 
+        await notify_seats_changed(self.db, event.id)  # Phase 7
         await self.db.commit()
         return to_ticket_type_response(ticket_type)
 
@@ -432,6 +436,7 @@ class OrganizerEventService:
         # Removing it from the loaded collection + cascade="all, delete-orphan"
         # on Event.ticket_types -> SQLAlchemy sends the DELETE at commit.
         event.ticket_types.remove(ticket_type)
+        await notify_seats_changed(self.db, event.id)  # Phase 7
         await self.db.commit()
 
     # ----------------------------------------------------------- sessions

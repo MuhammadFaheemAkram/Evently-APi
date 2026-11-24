@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import ConflictError, ForbiddenError, UnauthorizedError
+from app.core.rate_limit import RateLimiter, login_limits
 from app.core.security import (
     create_access_token,
     hash_password,
@@ -66,8 +67,16 @@ class AuthService:
         await self.db.commit()
         return user
 
-    async def login(self, email: str, password: str) -> TokenResponse:
-        user = await self.users.get_by_email(email.strip().lower())
+    async def login(self, email: str, password: str, client_ip: str) -> TokenResponse:
+        email = email.strip().lower()
+        # Phase 7: count this attempt BEFORE checking anything (committed at
+        # once, so a failed login can't roll its own count back).
+        per_ip, per_email = login_limits()
+        limiter = RateLimiter(self.db)
+        await limiter.hit(per_ip, client_ip)
+        await limiter.hit(per_email, email)
+
+        user = await self.users.get_by_email(email)
 
         if user is None:
             await waste_time_like_a_password_check(password)

@@ -21,6 +21,7 @@ The codes:
     SERVER_BUSY (503, Phase 1)  INTERNAL_ERROR (500)
     Phase 5, all 409, so the app can show the right message without parsing text:
     SOLD_OUT  ALREADY_REGISTERED  REGISTRATION_CLOSED
+    Phase 7: RATE_LIMITED (429, with Retry-After)
 """
 
 import logging
@@ -106,6 +107,27 @@ class RegistrationClosedError(ConflictError):
     """Phase 5: the event has started (or ended): no more bookings or cancellations."""
 
     code = "REGISTRATION_CLOSED"
+
+
+class LiveUnavailableError(AppError):
+    """Phase 7: live updates are switched off (or not started) on this server."""
+
+    status_code = 503
+    code = "LIVE_UNAVAILABLE"
+
+
+class RateLimitedError(AppError):
+    """
+    Phase 7: 429 Too Many Requests. `Retry-After` says how many seconds until
+    the client may try again (app/core/rate_limit.py).
+    """
+
+    status_code = 429
+    code = "RATE_LIMITED"
+
+    def __init__(self, message: str, retry_after_seconds: int):
+        super().__init__(message)
+        self.headers = {"Retry-After": str(retry_after_seconds)}
 
 
 # Codes for errors raised by FastAPI / Starlette themselves (unknown URL, wrong method).

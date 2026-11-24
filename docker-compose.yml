@@ -1,0 +1,74 @@
+# ---------------------------------------------------------------------------
+# Evently: everything in containers (Phase 7).  NOT TESTED (no Docker here).
+#
+#     docker compose up --build
+#
+#   db        PostgreSQL
+#   migrate   runs `alembic upgrade head` once, then exits
+#   api       4 Uvicorn workers on :8002 (live seats on, notification worker OFF)
+#   worker    the notification worker as its own process (scripts/run_worker.py)
+#   push      the FAKE push provider on :8003 (stands in for FCM)
+#
+# CONNECTION BUDGET (PostgreSQL allows 100 by default):
+#   api     4 processes x (10 + 10 pool + 1 LISTEN)   = 84
+#   worker  1 process  x (10 + 10 pool)               = 20   -> 104: TOO MANY
+# so the worker gets a smaller pool (DB_POOL_SIZE=3, DB_MAX_OVERFLOW=2 -> 5): 89.
+# Every process has its OWN pool; adding workers multiplies connections.
+# ---------------------------------------------------------------------------
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: evently_api_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: evently_db
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evently_api_user -d evently_db"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment: &app-env
+      DATABASE_URL: postgresql+asyncpg://evently_api_user:${POSTGRES_PASSWORD}@db:5432/evently_db
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
+      PUSH_PROVIDER_URL: http://push:8003
+      LOG_JSON: "true"
+      LAB_ENABLED: "false"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build: .
+    ports: ["8002:8002"]
+    environment:
+      <<: *app-env
+      NOTIFICATION_WORKER_ENABLED: "false"   # the `worker` service does it
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 20s   # > --timeout-graceful-shutdown 10
+
+  worker:
+    build: .
+    command: ["python", "-m", "scripts.run_worker"]
+    environment:
+      <<: *app-env
+      DB_POOL_SIZE: "3"
+      DB_MAX_OVERFLOW: "2"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 20s   # SIGTERM -> finish the batch (scripts/run_worker.py)
+
+  push:
+    build: .
+    command: ["uvicorn", "app.fakes.push_provider:app", "--host", "0.0.0.0", "--port", "8003"]
+    ports: ["8003:8003"]
+
+volumes:
+  db-data:

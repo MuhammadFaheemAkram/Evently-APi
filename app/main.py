@@ -26,6 +26,7 @@ from app.api.router import api_router
 from app.api.routes import health, lab
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
+from app.core.live_seats import LiveSeatsHub
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import request_context_middleware
@@ -76,7 +77,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # task nobody references can be garbage-collected mid-run.
         worker_task = asyncio.create_task(worker.run_forever(stop), name="notification-worker")
 
+    # Phase 7: one LISTEN connection per process for live seats (app/core/live_seats.py).
+    live_hub = None
+    if settings.live_seats_enabled:
+        live_hub = LiveSeatsHub(settings.database_url, SessionLocal)
+        await live_hub.start()
+        app.state.live_seats = live_hub
+
     yield  # the app serves requests while we're paused here
+
+    if live_hub is not None:
+        await live_hub.stop()
 
     if worker_task is not None:
         stop.set()

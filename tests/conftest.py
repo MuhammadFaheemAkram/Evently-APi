@@ -49,7 +49,11 @@ from app.core.config import settings
 settings.lab_enabled = True
 
 from app.core.database import create_db_engine, get_db  # noqa: E402
+from app.core.push import PushClient, create_push_http_client  # noqa: E402
+import app.core.rate_limit as rate_limit_module  # noqa: E402  (an alias: the name `app` is the FastAPI app here)
 from app.core.security import create_access_token, hash_password  # noqa: E402
+from app.fakes.push_provider import create_push_provider  # noqa: E402
+from app.services.notification_worker import NotificationWorker, WorkerSettings  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402
     Base,
@@ -101,13 +105,24 @@ async def create_test_tables():
 
 
 @pytest.fixture(autouse=True)
+def frozen_rate_limit_clock(monkeypatch):
+    """
+    Phase 7: the rate limiter counts per MINUTE. Tests that make several
+    attempts must not cross the turn of a minute halfway (the counter would
+    restart), so its clock is frozen at mid-minute for every test.
+    """
+    monkeypatch.setattr(rate_limit_module, "utc_now", lambda: datetime(2026, 11, 25, 12, 0, 30, tzinfo=UTC))
+
+
+@pytest.fixture(autouse=True)
 async def clean_tables():
     """After EVERY test: remove all rows."""
     yield
     async with test_engine.begin() as connection:
         await connection.execute(text(
                 "TRUNCATE users, refresh_tokens, organizers, events, ticket_types, schedule_sessions, "
-                "saved_events, session_bookmarks, tickets, idempotency_keys, notifications CASCADE"
+                "saved_events, session_bookmarks, tickets, idempotency_keys, notifications, "
+                "rate_limit_counters CASCADE"
             ))
 
 
@@ -285,3 +300,30 @@ def make_event(db: AsyncSession, make_organizer):
         return event
 
     return _make_event
+
+
+# --- Phase 6: a notification worker talking to a fresh, in-memory fake push provider
+
+
+@pytest.fixture
+async def make_worker():
+    """
+    Factory: make_worker(latency=0.0, failure_rate=0.0, provider=None, **worker_settings)
+    -> (worker, provider_state). Pass `provider=` to let several workers share
+    ONE provider. Every HTTP client is closed after the test.
+    """
+    clients = []
+
+    def _make_worker(latency: float = 0.0, failure_rate: float = 0.0, provider=None, **overrides):
+        if provider is None:
+            provider = create_push_provider(latency_seconds=latency, failure_rate=failure_rate, seed=7)
+        http = create_push_http_client("http://push.test", 5.0, transport=ASGITransport(app=provider))
+        clients.append(http)
+        worker_settings = WorkerSettings(retry_base_seconds=0.01, poll_seconds=0.05)
+        for name, value in overrides.items():
+            setattr(worker_settings, name, value)
+        return NotificationWorker(TestSessionLocal, PushClient(http), worker_settings), provider.state.push
+
+    yield _make_worker
+    for client in clients:
+        await client.aclose()

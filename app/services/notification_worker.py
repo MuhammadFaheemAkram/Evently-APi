@@ -101,6 +101,11 @@ def render(
     ("remind them"), and the world may have changed since (ticket cancelled,
     event cancelled, worker was down until after the start).
     """
+    if not user.notifications_enabled:
+        # Phase 7: the user turned pushes off (GET/PATCH /settings). Kept as
+        # SKIPPED with the reason, so support can see why nothing arrived.
+        return "The user has turned notifications off."
+
     ticket_active = ticket is not None and ticket.status != TicketStatus.CANCELLED
     when = local_time(event.starts_at, user.time_zone)
 

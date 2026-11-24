@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 
-from app.models import EventStatus, LocationType, Organizer, Ticket, TicketKind, TicketStatus, TicketType, User
+from app.models import EventStatus, LocationType, Organizer, Ticket, TicketKind, TicketStatus, TicketType
 from app.repositories import TicketRepository
 from tests.conftest import TestSessionLocal, make_users
 

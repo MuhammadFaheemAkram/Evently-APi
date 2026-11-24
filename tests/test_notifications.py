@@ -13,41 +13,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from httpx import ASGITransport
 from sqlalchemy import func, select, update
 
-from app.core.push import PushClient, create_push_http_client
 from app.fakes.push_provider import create_push_provider
 from app.models import Event, Notification, NotificationKind, NotificationStatus, Organizer, TicketKind, User
 from app.repositories import NotificationRepository
-from app.services.notification_worker import NotificationWorker, WorkerSettings, render
+from app.services.notification_worker import render
 from tests.conftest import TestSessionLocal, make_users, test_password_hash
 
 EVENTS = "/api/v1/events"
-
-
-@pytest.fixture
-async def make_worker():
-    """
-    Factory: make_worker(latency=0.0, failure_rate=0.0, provider=None, **worker_settings)
-    -> (worker, provider_state). Pass `provider=` to let several workers share
-    ONE provider. Every HTTP client is closed after the test.
-    """
-    clients = []
-
-    def _make_worker(latency: float = 0.0, failure_rate: float = 0.0, provider=None, **overrides):
-        if provider is None:
-            provider = create_push_provider(latency_seconds=latency, failure_rate=failure_rate, seed=7)
-        http = create_push_http_client("http://push.test", 5.0, transport=ASGITransport(app=provider))
-        clients.append(http)
-        worker_settings = WorkerSettings(retry_base_seconds=0.01, poll_seconds=0.05)
-        for name, value in overrides.items():
-            setattr(worker_settings, name, value)
-        return NotificationWorker(TestSessionLocal, PushClient(http), worker_settings), provider.state.push
-
-    yield _make_worker
-    for client in clients:
-        await client.aclose()
 
 
 async def notifications(**filters) -> list[Notification]:
@@ -170,7 +144,11 @@ async def test_a_reminder_for_a_cancelled_ticket_is_skipped(attendee_client, mak
 async def test_times_are_shown_in_the_users_time_zone(make_event):
     event = await make_event()
     event.starts_at = datetime(2026, 12, 3, 18, 0, tzinfo=UTC)
-    user = User(email="x@example.com", full_name="X", hashed_password="!", time_zone="Asia/Karachi")
+    # notifications_enabled must be set by hand: a column's default=True is
+    # applied at INSERT, and this User is never saved (it'd be None here).
+    user = User(
+        email="x@example.com", full_name="X", hashed_password="!", time_zone="Asia/Karachi", notifications_enabled=True
+    )
     notification = Notification(kind=NotificationKind.EVENT_CANCELLED, event_id=event.id, user_id=uuid.uuid4())
 
     title, body = render(notification, event, None, user, datetime.now(UTC))

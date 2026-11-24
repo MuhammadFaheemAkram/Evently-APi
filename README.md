@@ -17,7 +17,8 @@ This is the third backend in the learning path:
 | 4 | Discovery: full-text search, cursor paging, filters, saved events, bookmarks | ✅ Done ([summary](docs/PHASE_4_SUMMARY.md)) |
 | 5 | RSVP and tickets: no overselling, idempotency keys, cancel, check-in | ✅ Done ([summary](docs/PHASE_5_SUMMARY.md)) |
 | 6 | Notifications: transactional outbox, async worker, fan-out, retries, graceful shutdown | ✅ Done ([summary](docs/PHASE_6_SUMMARY.md)) |
-| 7–8 | Real-time and production, Android | [Roadmap](docs/ROADMAP.md) |
+| 7 | Real-time and production: live seats (SSE + LISTEN/NOTIFY), settings, rate limits, workers, Docker | ✅ Done ([summary](docs/PHASE_7_SUMMARY.md)) |
+| 8 | Android integration | [Roadmap](docs/ROADMAP.md) |
 
 Start reading with [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md): sync vs async in detail, with the lab's measured numbers.
 
@@ -53,8 +54,10 @@ evently-api/
 │   ├── booking_load_test.py    ← N users book one event at once over HTTP (cleans up)
 │   ├── run_worker.py           ← the notification worker as its own process
 │   ├── notification_fanout_demo.py ← fan-out timings at different concurrency limits
+│   ├── live_seats_load_test.py ← hundreds of live viewers + a booking burst
 │   └── lab_load_test.py        ← the sync-vs-async measurements
-├── tests/                      ← async tests (128)
+├── tests/                      ← async tests (143)
+├── Dockerfile, docker-compose.yml ← one image, 5 services (UNTESTED: no Docker here)
 └── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
 ```
 
@@ -113,6 +116,10 @@ Requirements: Python 3.11+ (3.15 used), PostgreSQL (Postgres.app). Start Postgre
 | Fake push provider | `uvicorn app.fakes.push_provider:app --port 8003` |
 | Notification worker (own process) | `python -m scripts.run_worker` |
 | Fan-out measurements | `python -m scripts.notification_fanout_demo` |
+| Watch live seats | `curl -N http://127.0.0.1:8002/api/v1/events/<id>/live` |
+| Live seats load test (server running) | `python -m scripts.live_seats_load_test` |
+| Several workers | `uvicorn app.main:app --port 8002 --workers 4 --timeout-graceful-shutdown 10` |
+| Check for unused imports | `python -m pyflakes app tests scripts` |
 | The sync-vs-async lab | `uvicorn app.main:app --port 8002`, then `python -m scripts.lab_load_test` |
 | New migration | `alembic revision --autogenerate -m "describe change"` (then check it, especially enum types) |
 | Apply migrations | `alembic upgrade head` |

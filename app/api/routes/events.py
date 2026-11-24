@@ -24,10 +24,14 @@ CACHING NOTE: a response now depends on WHO asks, so a shared HTTP cache
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Query, status
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Header, Query, Request, status
+from fastapi.responses import JSONResponse, StreamingResponse
 
-from app.api.deps import BookingServiceDep, EventServiceDep
+from app.api.deps import BookingServiceDep, EventServiceDep, SessionFactory
+from app.core.config import settings
+from app.core.exceptions import LiveUnavailableError, NotFoundError
+from app.core.live_seats import load_snapshot
+from app.services.live_stream import seat_events
 from app.schemas import EventDetailResponse, EventFilters, EventPage, RsvpCreate, ScheduleSessionResponse, TicketResponse
 
 # A client-chosen id for one booking attempt (a UUID). Letters, digits, - and _ only.
@@ -102,3 +106,35 @@ async def rsvp(
             headers={"Idempotent-Replayed": "true"},
         )
     return outcome.ticket
+
+
+@router.get(
+    "/{event_id}/live",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}, "description": "A never-ending stream of seat updates"}},
+)
+async def live_seats(event_id: uuid.UUID, request: Request, session_factory: SessionFactory):
+    """
+    PHASE 7: live "seats left" as **Server-Sent Events** (no login needed).
+
+    The response never ends: `event: seats` with fresh numbers after every
+    booking or cancellation, a `: keep-alive` comment every ~15 s, and
+    `event: closed` if the event is cancelled. Try it:
+
+        curl -N http://127.0.0.1:8002/api/v1/events/<id>/live
+
+    Android: OkHttp's `okhttp-sse` EventSource. **404** unknown/unpublished event.
+    """
+    hub = getattr(request.app.state, "live_seats", None)
+    if hub is None:
+        raise LiveUnavailableError("Live updates are not available on this server.")
+    if await load_snapshot(session_factory, event_id) is None:
+        raise NotFoundError(f"Event {event_id} was not found.")
+    stream = seat_events(hub, session_factory, event_id, request.is_disconnected, settings.live_heartbeat_seconds)
+    return StreamingResponse(
+        stream,
+        media_type="text/event-stream",
+        # no-cache: never store a live stream. X-Accel-Buffering: tell an nginx
+        # proxy in front not to collect the stream into one big response.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

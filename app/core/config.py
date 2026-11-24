@@ -67,11 +67,19 @@ class Settings(BaseSettings):
     notification_max_attempts: int = Field(default=5, ge=1)
     # Backoff after a failed push: base x 2^(attempt - 1), plus random jitter.
     notification_retry_base_seconds: float = Field(default=2.0, gt=0)
-    # Reminders go out this long before an event starts.
-    reminder_minutes_before: int = Field(default=60, ge=1)
     # The push provider (a FAKE one in this project: app/fakes/push_provider.py).
     push_provider_url: str = "http://127.0.0.1:8003"
     push_timeout_seconds: float = Field(default=5.0, gt=0)
+
+    # --- Live seats (Phase 7): LISTEN/NOTIFY + Server-Sent Events -----------
+    live_seats_enabled: bool = True
+    live_heartbeat_seconds: float = Field(default=15.0, gt=0)
+
+    # --- Rate limits (Phase 7), requests per minute -------------------------
+    rate_limit_enabled: bool = True
+    login_limit_per_ip_per_minute: int = Field(default=20, ge=1)
+    login_limit_per_email_per_minute: int = Field(default=5, ge=1)
+    rsvp_limit_per_user_per_minute: int = Field(default=10, ge=1)
 
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"

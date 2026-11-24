@@ -18,6 +18,7 @@ from app.models.enums import (
 from app.models.event import Event
 from app.models.notification import Notification
 from app.models.organizer import Organizer
+from app.models.rate_limit import RateLimitCounter
 from app.models.refresh_token import RefreshToken
 from app.models.schedule_session import ScheduleSession
 from app.models.ticket import IdempotencyKey, Ticket
@@ -37,6 +38,7 @@ __all__ = [
     "NotificationStatus",
     "Organizer",
     "PriceType",
+    "RateLimitCounter",
     "RefreshToken",
     "SavedEvent",
     "ScheduleSession",

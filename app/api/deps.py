@@ -29,10 +29,10 @@ from typing import Annotated
 
 from fastapi import Depends
 from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models import Organizer, User, UserRole
@@ -45,10 +45,24 @@ from app.services import (
     MeService,
     OrganizerEventService,
     OrganizerProfileService,
+    SettingsService,
 )
 
 # "An AsyncSession, created by get_db()".
 DbSession = Annotated[AsyncSession, Depends(get_db)]
+
+
+async def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """
+    Phase 7: the session FACTORY, not a session. For the live stream: it stays
+    open for minutes or hours, and must not hold one database connection that
+    whole time. It opens a short session for each read instead. (Tests swap
+    this for the test database's factory.)
+    """
+    return SessionLocal
+
+
+SessionFactory = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
 
 # Reads "Authorization: Bearer <token>". tokenUrl adds Swagger's "Authorize"
 # button. auto_error=False: we raise OUR 401 (the one error shape).
@@ -159,6 +173,10 @@ async def get_booking_service(db: DbSession, user: CurrentUser) -> BookingServic
     return BookingService(db, user)
 
 
+async def get_settings_service(db: DbSession, user: CurrentUser) -> SettingsService:
+    return SettingsService(db, user)
+
+
 async def get_auth_service(db: DbSession) -> AuthService:
     return AuthService(db)
 
@@ -182,3 +200,4 @@ OrganizerProfileServiceDep = Annotated[OrganizerProfileService, Depends(get_orga
 OrganizerEventServiceDep = Annotated[OrganizerEventService, Depends(get_organizer_event_service)]
 MeServiceDep = Annotated[MeService, Depends(get_me_service)]
 BookingServiceDep = Annotated[BookingService, Depends(get_booking_service)]
+SettingsServiceDep = Annotated[SettingsService, Depends(get_settings_service)]

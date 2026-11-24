@@ -26,7 +26,7 @@ import threading
 import time
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from sqlalchemy import text
 
 from app.api.deps import DbSession
@@ -137,6 +137,24 @@ async def hash_to_thread():
     started = time.perf_counter()
     await hash_password("lab-password-123")
     return lab_answer("hash-to-thread", 0, started)
+
+
+@router.get("/live-stats")
+async def live_stats(request: Request):
+    """
+    PHASE 7: the live-seats hub's counters in THIS process: how many viewers
+    are connected, how many NOTIFYs arrived, and how many snapshot queries
+    they caused (coalescing keeps the last number small).
+    """
+    hub = getattr(request.app.state, "live_seats", None)
+    if hub is None:
+        return {"enabled": False}
+    return {
+        "enabled": True,
+        "viewers": hub.viewer_count(),
+        "notificationsReceived": hub.notifications_received,
+        "snapshotLoads": hub.snapshot_loads,
+    }
 
 
 @router.get("/sequential")

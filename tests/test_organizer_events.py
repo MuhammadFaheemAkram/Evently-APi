@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy import select
 
-from app.models import EventStatus, Organizer, TicketKind, UserRole
+from app.models import Organizer, TicketKind, UserRole
 from app.repositories import OrganizerEventRepository
 from tests.conftest import TestSessionLocal, bearer, create_user, login, make_client, test_engine
 

@@ -14,7 +14,7 @@ email as "username".
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.api.deps import AuthServiceDep, CurrentUser
@@ -33,12 +33,16 @@ async def register(user_in: UserRegister, service: AuthServiceDep):
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], service: AuthServiceDep):
+async def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], request: Request, service: AuthServiceDep):
     """
     Form data (OAuth2 standard): `username=<email>&password=<password>`.
     (Android/Retrofit: `@FormUrlEncoded` + `@Field("username")`.)
+
+    **429** `RATE_LIMITED` + `Retry-After` after too many attempts (Phase 7):
+    20 per minute per IP address, 5 per minute per email.
     """
-    return await service.login(email=form.username, password=form.password)
+    client_ip = request.client.host if request.client else "unknown"
+    return await service.login(email=form.username, password=form.password, client_ip=client_ip)
 
 
 @router.post("/refresh", response_model=TokenResponse)

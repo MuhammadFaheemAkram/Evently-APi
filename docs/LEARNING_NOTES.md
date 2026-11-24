@@ -686,3 +686,99 @@ A tiny FastAPI app stands in for the push provider (`app/fakes/push_provider.py`
 - counters: requests, duplicates, peak requests in flight.
 
 **Tests** reach it in memory (`httpx.ASGITransport`). **Demos** run it on a port. Better than mocks: the real HTTP client code runs, and the fake behaves like a slow, flaky remote service. The counters made the duplicates measurable.
+
+---
+
+## Real-Time: Polling vs SSE vs WebSockets (Phase 7)
+
+| | Polling | Server-Sent Events | WebSockets |
+| --- | --- | --- | --- |
+| Direction | Client asks | Server → client | Both ways |
+| Protocol | Normal requests | One long HTTP response (`text/event-stream`) | Upgraded connection |
+| Reconnect | — | Built in (`retry:`) | Write it yourself |
+| Cost | 1 request per viewer per interval, mostly "nothing changed" | An open connection, idle until something changes | An open connection |
+| Good for | Rare changes | Live counters, feeds, notifications, **streaming LLM tokens** | Chat, games, collaboration |
+| Android | Retrofit + a timer | `okhttp-sse` EventSource | OkHttp WebSocket |
+
+The SSE format is plain text, one blank line after each message:
+
+```text
+retry: 3000
+
+event: seats
+data: {"seatsLeft": 44}
+
+: keep-alive
+```
+
+## Serving Thousands of Streams From One Process (Phase 7)
+
+- **A stream is an async generator** suspended at `await queue.get()`: no thread, a few KB.
+- **Never hold a DB connection in a stream.** The pool has 20; viewers can be thousands.
+  - The endpoint takes a session **factory** and opens short sessions.
+  - Measured: 1,000 streams, 11 connections.
+- **Load once, fan out the data.** One `LISTEN` connection per process, one snapshot query per change, `put_nowait` into every viewer's size-1 queue (newest wins).
+- **Coalescing:** notifications that arrive during a load become one more load. Measured: 200 → 18 queries.
+- **Keep-alive comments** keep proxies from closing idle streams and reveal disconnected clients.
+- **Shutdown:** streams never end by themselves. Measured: with an open stream, Uvicorn ignored SIGTERM for 25+ s. Use `--timeout-graceful-shutdown`; the client reconnects.
+
+## PostgreSQL LISTEN/NOTIFY (Phase 7)
+
+```sql
+SELECT pg_notify('seats_changed', '<event id>');   -- inside the booking transaction
+LISTEN seats_changed;                               -- on a dedicated connection (asyncpg add_listener)
+```
+
+- **Transactional:** delivered at COMMIT, dropped on ROLLBACK. A sold-out booking announces nothing (tested).
+- **Broadcast:** every listening connection gets it, so every API process.
+- **Not stored:** a listener that's disconnected misses it. Reconnect, then refresh.
+- **Small payloads** (an id), not data: listeners load what they need.
+
+## Rate Limiting (Phase 7)
+
+```sql
+INSERT INTO rate_limit_counters (key, window_start, count) VALUES ('login:email:ali@x.com', '10:15:00', 1)
+ON CONFLICT (key, window_start) DO UPDATE SET count = rate_limit_counters.count + 1
+RETURNING count;
+```
+
+- **Shared and atomic:** all processes, one counter; 20 simultaneous attempts against a limit of 10 → exactly 10 pass.
+- **Count first, in its own committed transaction.** Measured without it: 6 wrong passwords → six 401s, never limited.
+- **Per IP *and* per account:** IP limits slow bots; email limits protect one account from many IPs.
+- **429 + `Retry-After`;** the app can wait exactly that long.
+- **Fixed windows reset at the minute,** so up to 2× the limit can pass across a boundary. A test hit this; tests now freeze the limiter's clock.
+- **UNLOGGED tables:** no write-ahead log, faster, emptied after a crash. Fine for counters.
+- **Behind a proxy,** trust `X-Forwarded-For` only from the proxy (`--proxy-headers --forwarded-allow-ips`).
+
+## Scaling Out and Hot Rows (Phase 7)
+
+**More Uvicorn workers** = more CPU cores, but **each has its own connection pool and its own LISTEN connection**: count them against PostgreSQL's `max_connections` (100).
+
+**Measured:**
+- 1 event: 1 worker 187/s, 4 workers 183/s;
+- 20 events: 235/s → 334/s.
+
+All bookings of one ticket type lock one row until COMMIT: a **serialization point** no number of processes removes.
+
+**Find what's waited on:**
+
+```sql
+SELECT wait_event_type, wait_event, count(*) FROM pg_stat_activity WHERE state = 'active' GROUP BY 1, 2;
+```
+
+`Lock:transactionid` = waiting for another transaction (a row lock). `LWLock:BufferContent` / `MultiXact…` = many sessions sharing locks on one row.
+
+**Foreign keys take shared locks:** inserting a ticket share-locks its `ticket_types` row. That's why taking the seat *last* backfired with 4 workers.
+
+**Real fixes for one very hot row:**
+- split the counter into N rows;
+- queue the work;
+- an in-memory counter (Redis) with reconciliation.
+
+## SQLAlchemy Defaults Apply at INSERT (Phase 7)
+
+`mapped_column(default=True)` fills the value when the row is **inserted**, not when the Python object is created. `User(...)` that's never saved has `notifications_enabled = None`. Set the value yourself when building objects you don't save (tests, previews).
+
+## Testing With Time (Phase 7)
+
+Code that depends on "now" (windows, expiry) needs a clock you can freeze. `utc_now()` as a function plus `monkeypatch` in tests: no more minute-boundary flakiness. (SpendWise Phase 6 injected a `Clock` for the same reason.)

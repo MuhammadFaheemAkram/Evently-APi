@@ -9,7 +9,9 @@ no seat taken, no ticket, no idempotency key.
     1. the event: published (else 404), not started (else REGISTRATION_CLOSED)
     2. the ticket type belongs to this event (else 422)
     3. no active ticket yet (else ALREADY_REGISTERED): a friendly early check
-    4. claim_seat: the atomic UPDATE ... WHERE sold < capacity (else SOLD_OUT)
+    4. claim_seat: the atomic UPDATE ... WHERE sold < capacity (else SOLD_OUT).
+       It LOCKS this ticket type's row until COMMIT: bookings of one ticket
+       type go through here one at a time (Phase 7 measured the consequences)
     5. INSERT the ticket: the partial unique index is the real guard against
        a double booking that slipped past step 3 (two taps at once)
     6. Phase 6: queue the notifications (OUTBOX rows, no network here):
@@ -30,7 +32,6 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.exceptions import (
     AlreadyRegisteredError,
     BusinessRuleError,
@@ -39,6 +40,8 @@ from app.core.exceptions import (
     RegistrationClosedError,
     SoldOutError,
 )
+from app.core.live_seats import notify_seats_changed
+from app.core.rate_limit import RateLimiter, rsvp_limit
 from app.models import EventStatus, NotificationKind, Ticket, TicketStatus, User
 from app.repositories import EventRepository, NotificationRepository, TicketRepository
 from app.schemas import RsvpCreate, TicketEventInfo, TicketResponse, TicketTypeInfo
@@ -87,6 +90,10 @@ class BookingService:
         self.notifications = NotificationRepository(db)
 
     async def rsvp(self, event_id: uuid.UUID, data: RsvpCreate, idempotency_key: str | None) -> RsvpOutcome:
+        # Phase 7: at most N booking attempts per minute per user. Counted and
+        # COMMITTED first: the booking's own transaction starts after this.
+        await RateLimiter(self.db).hit(rsvp_limit(), str(self.user.id))
+
         # 0. Idempotency: have we seen this exact request before?
         if idempotency_key is not None:
             fingerprint = request_fingerprint(event_id, data)
@@ -121,6 +128,13 @@ class BookingService:
             raise AlreadyRegisteredError("You already have a ticket for this event.")
 
         # 4. Take a seat, atomically.
+        #    PHASE 7 EXPERIMENT (docs/PHASE_7_SUMMARY.md): moving this to just before
+        #    COMMIT, to hold the hot row's lock for less time, helped one worker
+        #    (187 -> 220 bookings/s) but not four (177-191 -> 140-190 across runs).
+        #    pg_stat_activity showed why: the ticket INSERTs' foreign-key checks
+        #    take a SHARE lock on this same ticket type row, so dozens of waiting
+        #    transactions shared-locked the hot row (MultiXact / BufferContent
+        #    waits). Seat first keeps the waiting a plain queue (Lock:transactionid).
         if not await self.tickets.claim_seat(ticket_type.id):
             raise SoldOutError(f"{ticket_type.kind} tickets are sold out.")
 
@@ -149,8 +163,9 @@ class BookingService:
         await self.notifications.enqueue(
             self.user.id, NotificationKind.RSVP_CONFIRMED, event.id, ticket.id, f"confirmed:{ticket.id}", now
         )
-        remind_at = event.starts_at - timedelta(minutes=settings.reminder_minutes_before)
-        if remind_at > now:  # booked less than an hour before the start: no reminder needed
+        # Phase 7: the USER's lead time (GET/PATCH /settings), not one value for everyone.
+        remind_at = event.starts_at - timedelta(minutes=self.user.reminder_minutes_before)
+        if remind_at > now:  # booked after the reminder time: no reminder needed
             await self.notifications.enqueue(
                 self.user.id, NotificationKind.EVENT_REMINDER, event.id, ticket.id, f"reminder:{ticket.id}", remind_at
             )
@@ -159,6 +174,10 @@ class BookingService:
         if idempotency_key is not None:
             body = response.model_dump(mode="json", by_alias=True)
             await self.tickets.store_response(self.user.id, idempotency_key, 201, body)
+
+        # Phase 7: announce the new seat count to live viewers. Delivered by
+        # PostgreSQL only if the COMMIT below succeeds.
+        await notify_seats_changed(self.db, event.id)
 
         # 8. Seat + ticket + notifications + key, all or nothing.
         await self.db.commit()
@@ -196,5 +215,6 @@ class BookingService:
         ticket.status = TicketStatus.CANCELLED
         ticket.cancelled_at = datetime.now(UTC)
         await self.tickets.release_seat(ticket.ticket_type_id)
+        await notify_seats_changed(self.db, ticket.event_id)  # Phase 7: a seat is free again
         await self.db.commit()
         return to_ticket_response(ticket)

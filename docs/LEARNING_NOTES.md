@@ -782,3 +782,46 @@ SELECT wait_event_type, wait_event, count(*) FROM pg_stat_activity WHERE state =
 ## Testing With Time (Phase 7)
 
 Code that depends on "now" (windows, expiry) needs a clock you can freeze. `utc_now()` as a function plus `monkeypatch` in tests: no more minute-boundary flakiness. (SpendWise Phase 6 injected a `Clock` for the same reason.)
+
+## The Client Side of the Contract (Phase 8A)
+
+Every server feature of Phases 1 to 7 needs matching code in the app. The pairs, as built in the Evently Android app:
+
+| Server (phase) | Client |
+| --- | --- |
+| Refresh tokens rotate; reusing an old one revokes the login (2) | OkHttp `Authenticator` + `synchronized`: many parallel 401s → **one** refresh. Measured: 4 → 1 |
+| `isSaved` / `isRsvped` per user on shared events (4) | Cache the flags on the event row; wipe the cache when the user changes |
+| List items are summaries, the detail has more (1) | Never let a summary overwrite detail-only fields (`EventDao.upsertSummaries`) |
+| 409 `SOLD_OUT` from an atomic seat claim (5) | Expect "no": show the server's message, reload the real numbers |
+| Idempotency-Key replays the first answer (5) | Same key while retrying the same request, a new key when the request changes |
+| 429 + `Retry-After` (7) | Read the header, say how long to wait |
+
+## Kotlin's `async`/`await` Is `asyncio.gather` (Phase 8A)
+
+```kotlin
+val events = coroutineScope {
+    val featured = async { api.getEvents(featured = true) }
+    val upcoming = async { api.getEvents() }
+    featured.await().items + upcoming.await().items
+}
+```
+
+```python
+featured, upcoming = await asyncio.gather(get_events(featured=True), get_events())
+```
+
+Both start at once, and the total time is the slower one, not the sum (measured in the app: 527 ms instead of about 1,040 ms).
+
+`coroutineScope` behaves like Phase 4's `TaskGroup`: if one call fails, the other is cancelled and the error is raised. That is the "structured concurrency" both languages adopted.
+
+## flatMapLatest Cancels Like a Disconnected Client (Phase 8A)
+
+The search screen sends a request for every (debounced) query. `flatMapLatest` CANCELS the previous search's coroutine when a new query arrives, so a slow answer for "and" can never replace the results for "android". It's the phone-side version of Phase 7's SSE stream, which stops working when `is_disconnected()` says the phone left.
+
+One trap: an exception that escapes inside `flatMapLatest` ends the whole `uiState` flow. Catch it inside, per query.
+
+## Contract Tests (Phase 8A)
+
+The app's unit tests decode **JSON recorded from this API** (`app/src/test/resources/api/`) with the app's own parser and mappers. If the API renames `seatsLeft`, a fast JVM test fails on the laptop, not a user's phone. It's the cheap half of "consumer-driven contracts" (tools like Pact do the full version: the server's CI also checks the client's expectations).
+
+Enums are Strings in the DTOs, converted with a fallback. A NEWER server with a new category then degrades one field instead of failing the whole list. Keep that in mind when adding enum values here: old app versions are still installed on people's phones.

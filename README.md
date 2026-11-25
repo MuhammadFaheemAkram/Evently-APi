@@ -18,7 +18,8 @@ This is the third backend in the learning path:
 | 5 | RSVP and tickets: no overselling, idempotency keys, cancel, check-in | ✅ Done ([summary](docs/PHASE_5_SUMMARY.md)) |
 | 6 | Notifications: transactional outbox, async worker, fan-out, retries, graceful shutdown | ✅ Done ([summary](docs/PHASE_6_SUMMARY.md)) |
 | 7 | Real-time and production: live seats (SSE + LISTEN/NOTIFY), settings, rate limits, workers, Docker | ✅ Done ([summary](docs/PHASE_7_SUMMARY.md)) |
-| 8 | Android integration | [Roadmap](docs/ROADMAP.md) |
+| 8A | Android app on the API: login + refresh, events, server search, saved, booking with idempotency keys, tickets, profile (app branch `feature/api-binding`) | ✅ Done, in review ([summary](docs/PHASE_8A_SUMMARY.md)) |
+| 8B | Android: live seats (SSE), settings sync, notifications, "load more" | [Roadmap](docs/ROADMAP.md) |
 
 Start reading with [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md): sync vs async in detail, with the lab's measured numbers.
 

@@ -140,8 +140,9 @@ Auth (as SpendWise)
 | 4 | Discovery | Full-text search (`tsvector`, GIN); filters; **cursor pagination**; featured/upcoming; saved events and bookmarks; per-user flags on shared content; denormalized search document; measured with EXPLAIN ANALYZE | ✅ Done |
 | 5 | RSVP and tickets | **Overselling under concurrency**: conditional `UPDATE … WHERE sold < capacity` vs `SELECT … FOR UPDATE`, proved by a test firing 100 bookings at 10 seats with `asyncio.gather`; transactions in async; **idempotency keys** for mobile retries; partial unique index; cancel releases the seat; ticket codes and an idempotent check-in; load-tested over HTTP | ✅ Done |
 | 6 | Notifications and background work | **Outbox pattern** (written in the same transaction as the RSVP); an async worker (SKIP LOCKED again); **fan-out**: sending to many phones at once with `TaskGroup` + `Semaphore` + timeouts + retries with backoff, against a fake push service; reminders N minutes before; "event cancelled" to all ticket holders; graceful shutdown and task cancellation; fan-out measured (10.4 s → 0.16 s) | ✅ Done |
-| 7 | Real-time and production | **Server-Sent Events** (live seats left) vs polling vs WebSockets; detecting disconnects; rate limiting on login/RSVP; settings; a load test of booking; Docker with several Uvicorn workers; hot-row limit measured (1 event 187/s regardless of workers) | ✅ Done (review) |
-| 8 | Android integration (on the app's `feature/api-binding` branch) | As SpendWise 8A/8B: replace the fake APIs with Retrofit, auth, Room as a cache; live seats in the app; probably split into 8A + 8B again | |
+| 7 | Real-time and production | **Server-Sent Events** (live seats left) vs polling vs WebSockets; detecting disconnects; rate limiting on login/RSVP; settings; a load test of booking; Docker with several Uvicorn workers; hot-row limit measured (1 event 187/s regardless of workers) | ✅ Done |
+| 8A | Android integration, part 1 (app branch `feature/api-binding`) | Retrofit + encrypted tokens + **one refresh for many parallel 401s** (measured 4 → 1); Room as a cache (summary vs detail, per-user flags, wiped at logout); server-side search; booking with **client-side idempotency keys**; `Retry-After`; contract tests on recorded JSON | ✅ Done (review) |
+| 8B | Android integration, part 2 | Live seats in the app (OkHttp SSE, lifecycle-aware); settings synced with `/settings`; notifications list; "load more" with the cursor | |
 
 ## Decisions Made at the Plan Review (2026-11-24)
 
@@ -193,3 +194,10 @@ Auth (as SpendWise)
 - The settings endpoint (`notificationsEnabled`, `reminderMinutesBefore`, `preferredCity`) replaces Phase 6's global reminder time.
 - Docker files are written but untested (no Docker on this machine).
 - Taking the seat last was tried and reverted after measuring (see PHASE_7_SUMMARY.md).
+
+### Adjustments made during Phase 8A
+
+- Phase 8 is split: 8A = login, data and booking; 8B = live seats, settings, notifications, paging.
+- No server change was needed: every screen of the app mapped onto existing endpoints.
+- The app's local "saved" and "RSVP" tables were removed; the server's per-user flags are cached on the event row instead.
+- The app's local event reminders (WorkManager) stay for now; whether the server's reminders replace them is decided in 8B, with the settings sync.

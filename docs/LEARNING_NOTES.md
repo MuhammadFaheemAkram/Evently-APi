@@ -825,3 +825,42 @@ One trap: an exception that escapes inside `flatMapLatest` ends the whole `uiSta
 The app's unit tests decode **JSON recorded from this API** (`app/src/test/resources/api/`) with the app's own parser and mappers. If the API renames `seatsLeft`, a fast JVM test fails on the laptop, not a user's phone. It's the cheap half of "consumer-driven contracts" (tools like Pact do the full version: the server's CI also checks the client's expectations).
 
 Enums are Strings in the DTOs, converted with a fallback. A NEWER server with a new category then degrades one field instead of failing the whole list. Keep that in mind when adding enum values here: old app versions are still installed on people's phones.
+
+## The Other End of an SSE Stream (Phase 8B)
+
+Phase 7 built the stream; the Android app consumes it. What the client has to get right:
+
+| Concern | In the app | Why |
+| --- | --- | --- |
+| A callback API → a Flow | `callbackFlow { ... awaitClose { eventSource.cancel() } }` | Cancelling the collector closes the HTTP connection, and the server's `finally` unsubscribes the phone |
+| Reconnecting | Its own loop with backoff (3 → 30 s) | OkHttp's EventSource ignores `retry:`; only browsers reconnect by themselves |
+| Read timeout | 45 s, with the server's keep-alive every ~15 s | "No bytes for 45 s" means dead, not "the response is long" |
+| Logging | HEADERS, never BODY | A BODY logger reads to the END of the response, and this one has none |
+| Lifecycle | Part of `uiState` with `WhileSubscribed(5_000)` | Measured: 1 connection while visible, 0 ten seconds after Home |
+| Where updates go | Into Room | Every screen observing the event updates; one write |
+
+Measured on the emulator: 3 bookings from another account moved an open screen from 22 to 19 seats with no request from the app. The API was stopped and restarted under it: "retrying in 6 s", then live again.
+
+## Exception Transparency (Phase 8B)
+
+```kotlin
+flow {
+    try {
+        source.open(id).collect { emit(it) }   // WRONG: also catches errors thrown by OUR collector
+    } catch (e: IOException) { ... }
+}
+```
+
+The `emit()` inside `collect` runs the downstream code (the ViewModel). A try/catch around it would swallow the downstream's exceptions, so Kotlin forbids it ("exception transparency"). Use `.catch { }`: it only sees errors from upstream.
+
+```kotlin
+source.open(id).catch { /* dropped: reconnect */ }.collect { emit(it) }
+```
+
+## Partial Updates and Explicit Nulls (Phase 8B)
+
+`PATCH /settings` changes only the fields sent; `"preferredCity": null` means "clear it". The app's `Json` has `explicitNulls = true`, so a DTO with all-optional fields would send `"preferredCity": null` every time the user only flipped notifications. The app builds the body with ONLY the changed field: `{"reminderMinutesBefore": 30}`. (Pydantic's side: `model_dump(exclude_unset=True)` is what makes "not sent" different from "sent as null".)
+
+## Time Zones Belong to the User, Not the Server (Phase 8B)
+
+The worker formats "Mon 07 Dec, 18:00" in the USER's time zone (Phase 6). The demo user's zone was UTC, the phone's was Asia/Karachi, so the notification and the app disagreed by 5 hours about the same event. The app now sends the phone's zone after login and on profile refresh. The rule from both SpendWise and Evently: **any time the server turns into text, or any "day" it computes, needs the user's zone**. The phone is the one that knows it.

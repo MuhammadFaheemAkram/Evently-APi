@@ -34,6 +34,16 @@ Start reading with [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md): sync vs asy
 | Migrations | Alembic, **async template** | Alembic | Room `Migration` objects |
 | Tests | pytest + **pytest-asyncio** + `httpx.AsyncClient` | pytest + `TestClient` | JUnit + `runTest { }` |
 
+## Deployment (AWS EC2)
+
+Runs on the same EC2 instance as SpendWise and Movie Explorer: one Nginx site with HTTPS, one path per API. This API lives at **`https://<domain>/evently/`**, as the `evently-api` systemd service on `127.0.0.1:8002`. One-time setup is `deploy/ec2/setup_server.sh`; after that every deploy is one command from your Mac:
+
+```bash
+ssh spendwise-ec2 'sudo bash /opt/evently/evently-api/deploy/ec2/deploy.sh'
+```
+
+Steps, the Neon URL change for asyncpg, and creating the first admin on the server: **[docs/DEPLOY_EC2.md](docs/DEPLOY_EC2.md)**.
+
 ## Project Structure
 
 ```text
@@ -58,8 +68,9 @@ evently-api/
 │   ├── live_seats_load_test.py ← hundreds of live viewers + a booking burst
 │   └── lab_load_test.py        ← the sync-vs-async measurements
 ├── tests/                      ← async tests (143)
+├── deploy/ec2/                  ← AWS EC2: setup_server.sh, deploy.sh, run.sh, systemd unit, Nginx files, secrets template
 ├── Dockerfile, docker-compose.yml ← one image, 5 services (UNTESTED: no Docker here)
-└── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY
+└── docs/                       ← ROADMAP, LEARNING_NOTES, PHASE_N_SUMMARY, DEPLOY_EC2
 ```
 
 ## Setup
